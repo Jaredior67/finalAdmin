@@ -430,7 +430,9 @@ export const ReplacementRequests = () => {
             </div>
           }
         >
-          <TechnicalAssessmentReportSheet req={reportReq} />
+          <div className="jr-preview-sheet-wrap">
+            <TechnicalAssessmentReportSheet req={reportReq} />
+          </div>
         </Modal>
       )}
       {reportReq && (

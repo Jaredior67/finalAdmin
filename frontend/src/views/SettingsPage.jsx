@@ -595,7 +595,7 @@ export const SettingsPage = () => {
             </div>
 
             <form onSubmit={handleSaveProfile}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Full Name *</label>
                   <input
@@ -619,7 +619,7 @@ export const SettingsPage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Academic Rank / Plantilla Position</label>
                   <input
@@ -632,7 +632,7 @@ export const SettingsPage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Department / Academic Office</label>
                   <input
@@ -656,7 +656,7 @@ export const SettingsPage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Primary Mobile / Contact Number</label>
                   <input
@@ -680,7 +680,7 @@ export const SettingsPage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Institutional Account Email (Read-Only)</label>
                   <input
@@ -707,7 +707,7 @@ export const SettingsPage = () => {
               {/* Avatar Accent Color Picker */}
               <div className="form-group" style={{ marginBottom: '16px' }}>
                 <label className="form-label">Avatar Badge Accent Color (When no photo is set)</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '6px' }}>
                   {avatarColors.map(color => (
                     <button
                       key={color}
@@ -741,7 +741,7 @@ export const SettingsPage = () => {
                 />
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                 <button type="submit" className="btn btn-primary">
                   <Save size={16} /> Save Profile Changes
                 </button>
@@ -789,7 +789,7 @@ export const SettingsPage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">New Password</label>
                   <div style={{ position: 'relative' }}>
@@ -1226,9 +1226,9 @@ export const SettingsPage = () => {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '20px' }}>
             <div className="form-group">
-              <label className="form-label">Table & List Display Density</label>
+              <label className="form-label">Table &amp; List Display Density</label>
               <select
                 className="form-select"
                 value={displayPrefs.tableDensity}
@@ -1293,7 +1293,7 @@ export const SettingsPage = () => {
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
+          <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
             <button type="button" className="btn btn-primary" onClick={handleSaveDisplay}>
               <Save size={16} /> Save Display Settings
             </button>
@@ -1375,7 +1375,7 @@ export const SettingsPage = () => {
                     <div style={{ fontSize: '13px', fontWeight: '800', color: '#001f9c', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '12px' }}>
                       1. Official Header &amp; Institutional Identity
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '14px' }}>
                       <div className="form-group">
                         <label className="form-label">Republic / State Header</label>
                         <input className="form-input" value={d.republicLine || ''} onChange={e => setD({ republicLine: e.target.value })} placeholder="Republic of the Philippines" />
@@ -1414,14 +1414,14 @@ export const SettingsPage = () => {
                       </div>
                       <div className="form-group">
                         <label className="form-label">Custom Logo (Upload or URL)</label>
-                        <div style={{ display: 'flex', gap: '8px' }}>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           <input
                             type="text"
                             className="form-input"
                             value={d.customLogoUrl || ''}
                             onChange={e => setD({ customLogoUrl: e.target.value })}
                             placeholder="Leave blank for official ISAT U logo"
-                            style={{ flex: 1 }}
+                            style={{ flex: '1 1 160px', minWidth: 0 }}
                           />
                           <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}>
                             Upload
@@ -1448,7 +1448,7 @@ export const SettingsPage = () => {
                     <div style={{ fontSize: '13px', fontWeight: '800', color: '#001f9c', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '12px' }}>
                       2. Body Layout &amp; Field Labels
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '14px', marginBottom: '14px' }}>
                       <div className="form-group">
                         <label className="form-label">Document Font Family</label>
                         <select
@@ -1496,6 +1496,14 @@ export const SettingsPage = () => {
                         Include attached photo on printed slip
                       </label>
 
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', color: '#1e293b' }}>
+                        <input
+                          type="checkbox"
+                          checked={d.showVerificationQr !== false}
+                          onChange={e => setD({ showVerificationQr: e.target.checked })}
+                        />
+                        Include hardcopy QR verification strip
+                      </label>
                     </div>
                   </div>
 
@@ -1504,7 +1512,7 @@ export const SettingsPage = () => {
                     <div style={{ fontSize: '13px', fontWeight: '800', color: '#001f9c', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '12px' }}>
                       3. Footer, Signatories &amp; Compliance Notices
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '14px', marginBottom: '14px' }}>
                       <div className="form-group">
                         <label className="form-label">PDAS Office Head Designation Title</label>
                         <input className="form-input" value={d.pdasHeadTitle || ''} onChange={e => setD({ pdasHeadTitle: e.target.value })} placeholder="Head, PDAS / Director, Planning Development..." />
@@ -1549,7 +1557,7 @@ export const SettingsPage = () => {
                     </div>
                   )}
 
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                     <button
                       type="button"
                       className="btn btn-secondary"
@@ -1588,13 +1596,13 @@ export const SettingsPage = () => {
                           Updates in real-time as you type
                         </span>
                       </div>
-                      <div style={{
+                      <div className="jr-preview-sheet-wrap" style={{
                         background: 'var(--bg-sunken)',
                         padding: '20px',
                         borderRadius: '10px',
                         border: '1px solid #cbd5e1',
                         maxHeight: '650px',
-                        overflowY: 'auto'
+                        overflow: 'auto'
                       }}>
                         <div style={{ maxWidth: '750px', margin: '0 auto', background: '#fff', boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}>
                           <JobRequestPrintSheet req={sampleTicket} customConfig={d} />
@@ -1623,7 +1631,7 @@ export const SettingsPage = () => {
             const setD = (patch) => setTrackingDraft(prev => ({ ...(prev || trackingConfig), ...patch }));
             return (
               <div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '12px', marginBottom: '12px' }}>
                   <div className="form-group"><label className="form-label">Prefix</label><input className="form-input" value={d.prefix || ''} onChange={e => setD({ prefix: e.target.value })} placeholder="REQ-2026-" /></div>
                   <div className="form-group"><label className="form-label">Start (where to start)</label><input type="number" className="form-input" value={d.start ?? 1} onChange={e => setD({ start: Number(e.target.value) })} /></div>
                   <div className="form-group"><label className="form-label">Next number</label><input type="number" className="form-input" value={d.next ?? 1} onChange={e => setD({ next: Number(e.target.value) })} /></div>
@@ -1631,7 +1639,7 @@ export const SettingsPage = () => {
                   <div className="form-group"><label className="form-label">Zero-pad digits</label><input type="number" min={1} max={6} className="form-input" value={d.pad ?? 3} onChange={e => setD({ pad: Number(e.target.value) })} /></div>
                 </div>
                 {trackingMsg && <div style={{ fontSize: '12.5px', marginBottom: '10px', color: '#047857' }}>{trackingMsg}</div>}
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                   <button type="button" className="btn btn-secondary" onClick={() => { setTrackingDraft({ ...trackingConfig }); setTrackingMsg(''); }}>Reset</button>
                   <button type="button" className="btn btn-primary" onClick={() => { updateTrackingConfig(trackingDraft || {}); setTrackingMsg(`Saved. Next tracking: ${peekNextTrackingNumber?.() || '—'}`); }}><Save size={16} /> Save Sequence</button>
                 </div>
@@ -1646,6 +1654,7 @@ export const SettingsPage = () => {
         <div
           role="status"
           aria-live="polite"
+          className="settings-sticky-save-bar"
           style={{
             position: 'fixed',
             bottom: '24px',

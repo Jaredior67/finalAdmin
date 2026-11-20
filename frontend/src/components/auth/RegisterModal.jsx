@@ -709,7 +709,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               <div style={{ fontWeight: '700', color: '#001f9c', marginBottom: '8px', textTransform: 'uppercase', fontSize: '11px', letterSpacing: '0.04em' }}>
                 Account Information:
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px' }}>
+              <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px', overflowWrap: 'anywhere' }}>
                 <div>• Name: <strong>{formData.firstName} {formData.middleName ? formData.middleName + ' ' : ''}{formData.lastName}{formData.extName ? ' ' + formData.extName : ''}</strong></div>
                 <div>• ID Number: <strong>{formData.idNumber}</strong></div>
                 <div>• Role: <strong>{formData.userType}</strong></div>
@@ -810,7 +810,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               <div style={{ fontWeight: '700', color: '#001f9c', marginBottom: '8px', textTransform: 'uppercase', fontSize: '11px', letterSpacing: '0.04em' }}>
                 Registration Details Submitted:
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px' }}>
+              <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px', overflowWrap: 'anywhere' }}>
                 <div>• Name: <strong>{formData.firstName} {formData.middleName ? formData.middleName + ' ' : ''}{formData.lastName}{formData.extName ? ' ' + formData.extName : ''}</strong></div>
                 <div>• ID Number: <strong>{formData.idNumber}</strong></div>
                 <div>• Role: <strong>{formData.userType}</strong></div>
@@ -846,7 +846,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 Come back any time with the address you registered here and you will see whether the
                 account has been approved, is still under review, or was not approved and why.
               </p>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input
                   type="email"
                   className="form-input"
@@ -855,6 +855,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                   onChange={(e) => setStatusEmail(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleCheckStatus(); } }}
                   aria-label="Registered email address"
+                  style={{ flex: '1 1 180px', minWidth: 0 }}
                 />
                 <button
                   type="button"
@@ -1233,7 +1234,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
             </label>
           </div>
 
-          <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             {onSwitchToLogin && (
               <button
                 type="button"
@@ -1244,7 +1245,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               </button>
             )}
 
-            <div style={{ display: 'flex', gap: '10px', marginLeft: 'auto' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', marginLeft: 'auto' }}>
               <button
                 type="button"
                 className="btn btn-secondary"

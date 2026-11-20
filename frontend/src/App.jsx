@@ -19,12 +19,44 @@ import {
   clearPendingScannedQr
 } from './utils/qrLocationResolver';
 
+const DYNAMIC_IMPORT_ERR_RE =
+  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Outdated Optimize Dep/i;
+const LAZY_RELOAD_KEY = 'fixit_lazy_reload_ts';
+
+function lazyWithRetry(importer, exportName) {
+  return lazy(async () => {
+    try {
+      const mod = await importer();
+      try {
+        sessionStorage.removeItem(LAZY_RELOAD_KEY);
+      } catch {}
+      return { default: mod[exportName] };
+    } catch (err) {
+      if (typeof window !== 'undefined' && DYNAMIC_IMPORT_ERR_RE.test(String(err?.message || err))) {
+        let recentReload = false;
+        try {
+          const last = Number(sessionStorage.getItem(LAZY_RELOAD_KEY) || 0);
+          recentReload = Number.isFinite(last) && last > 0 && Date.now() - last < 10000;
+          if (!recentReload) {
+            sessionStorage.setItem(LAZY_RELOAD_KEY, String(Date.now()));
+          }
+        } catch {}
+        if (!recentReload) {
+          window.location.reload();
+          return new Promise(() => {});
+        }
+      }
+      throw err;
+    }
+  });
+}
+
 // Role Workspaces
-const SuperAdminRoutes = lazy(() => import('./routes/SuperAdminRoutes').then(m => ({ default: m.SuperAdminRoutes })));
-const AdminRoutes = lazy(() => import('./routes/AdminRoutes').then(m => ({ default: m.AdminRoutes })));
-const FacultyRoutes = lazy(() => import('./routes/FacultyRoutes').then(m => ({ default: m.FacultyRoutes })));
-const MaintenanceRoutes = lazy(() => import('./routes/MaintenanceRoutes').then(m => ({ default: m.MaintenanceRoutes })));
-const CampusAdminRoutes = lazy(() => import('./routes/CampusAdminRoutes').then(m => ({ default: m.CampusAdminRoutes })));
+const SuperAdminRoutes = lazyWithRetry(() => import('./routes/SuperAdminRoutes'), 'SuperAdminRoutes');
+const AdminRoutes = lazyWithRetry(() => import('./routes/AdminRoutes'), 'AdminRoutes');
+const FacultyRoutes = lazyWithRetry(() => import('./routes/FacultyRoutes'), 'FacultyRoutes');
+const MaintenanceRoutes = lazyWithRetry(() => import('./routes/MaintenanceRoutes'), 'MaintenanceRoutes');
+const CampusAdminRoutes = lazyWithRetry(() => import('./routes/CampusAdminRoutes'), 'CampusAdminRoutes');
 import { Spinner } from './components/ui/Spinner';
 import { DashboardSkeleton } from './components/common/Skeleton';
 import { PageTransition } from './components/common/PageTransition';

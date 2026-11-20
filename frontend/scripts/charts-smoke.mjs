@@ -15,6 +15,8 @@ const src = path.join(root, 'src');
 
 const server = await createServer({
   configFile: path.join(root, 'vite.config.js'),
+  cacheDir: path.join(root, 'node_modules', '.vite-smoke'),
+  optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true },
   appType: 'custom',
   logLevel: 'error'

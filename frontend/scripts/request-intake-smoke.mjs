@@ -1,4 +1,4 @@
-﻿/* Consistency test for the request-intake flow.
+/* Consistency test for the request-intake flow.
    The requirement: "New Request" must behave identically for every account,
    and each role gets the entry pair once — on that role's dashboard. The
    Faculty portal carries three more page titles (Job Request, Active Tickets,
@@ -22,6 +22,8 @@ const read = (...p) => fs.readFileSync(path.join(src, ...p), 'utf8');
 
 const server = await createServer({
   configFile: path.resolve(here, '..', 'vite.config.js'),
+  cacheDir: path.resolve(here, '..', 'node_modules', '.vite-smoke'),
+  optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true },
   appType: 'custom',
   logLevel: 'error',

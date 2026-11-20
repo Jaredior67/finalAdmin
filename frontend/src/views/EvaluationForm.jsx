@@ -240,7 +240,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
       </div>
 
       {/* Demographics & Transaction Pre-fills */}
-      <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '14px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', fontSize: '12.5px' }}>
+      <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '14px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px', fontSize: '12.5px' }}>
         <div>
           <label style={{ fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Office Transacted With</label>
           <input
@@ -283,8 +283,8 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
 
         <div>
           <label style={{ fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Sex &amp; Age</label>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <select className="form-select" style={{ width: '50%' }} value={sex} onChange={(e) => setSex(e.target.value)}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <select className="form-select" style={{ minWidth: 0 }} value={sex} onChange={(e) => setSex(e.target.value)}>
               <option value="Male">Male</option>
               <option value="Female">Female</option>
             </select>
@@ -292,7 +292,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
               type="number"
               placeholder="Age"
               className="form-input"
-              style={{ width: '50%' }}
+              style={{ minWidth: 0 }}
               value={age}
               onChange={(e) => setAge(e.target.value)}
             />
@@ -324,7 +324,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
           <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#1e293b', marginBottom: '4px' }}>
             CC1: {cfg.cc1Prompt || 'Which of the following best describes your awareness of a CC?'}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '6px', fontSize: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '6px', fontSize: '12px' }}>
             {[
               ['1', '1. I know what a CC is and I saw this office\'s CC.'],
               ['2', '2. I know what a CC is but I did NOT see this office\'s CC.'],
@@ -420,7 +420,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
                   {item.text}
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '6px' }}>
+                <div className="eval-rating-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '6px' }}>
                   {ratingOptions.map(opt => {
                     const isSelected = currentScore === opt.score;
                     return (
@@ -500,7 +500,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
       )}
 
       {/* Footer Submit */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', alignItems: 'center' }}>
+      <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', alignItems: 'center' }}>
         <button
           type="submit"
           className="btn btn-primary"

@@ -966,12 +966,15 @@ export const SupervisorDashboard = () => {
                 </div>
               </div>
 
-              <div style={{
-                display: modalTab === 'split' ? 'grid' : 'block',
-                gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
-                gap: '20px',
-                alignItems: 'start'
-              }}>
+              <div
+                className={modalTab === 'split' ? 'decision-grid' : undefined}
+                style={{
+                  display: modalTab === 'split' ? 'grid' : 'block',
+                  gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
+                  gap: '20px',
+                  alignItems: 'start'
+                }}
+              >
                 {/* Decision Panel Column */}
                 {(modalTab === 'decision' || modalTab === 'split') && (
                   <div style={{
@@ -1138,7 +1141,7 @@ export const SupervisorDashboard = () => {
                         {selectedReq.controlNo || selectedReq.id} • {actionType === 'approve' ? 'Approved' : 'Rejected'}
                       </span>
                     </div>
-                    <div style={{ maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden', padding: '20px', background: 'var(--bg-sunken)' }}>
+                    <div className="jr-preview-sheet-wrap" style={{ overflowX: 'auto', padding: '20px', background: 'var(--bg-sunken)' }}>
                       <JobRequestPrintSheet req={{
                         ...selectedReq,
                         supervisorApproved: actionType === 'approve',
@@ -1164,7 +1167,7 @@ export const SupervisorDashboard = () => {
             title={`Official Form Preview — ${selectedReq.controlNo || selectedReq.id}`}
             maxWidth="900px"
             footer={
-              <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -1178,7 +1181,7 @@ export const SupervisorDashboard = () => {
               </div>
             }
           >
-            <div style={{ maxHeight: '70vh', overflowY: 'auto', padding: '10px' }}>
+            <div className="jr-preview-sheet-wrap" style={{ overflowX: 'auto', padding: '10px' }}>
               <PDASJobRequestFormDocument req={selectedReq} />
             </div>
           </Modal>
@@ -1193,13 +1196,13 @@ export const SupervisorDashboard = () => {
             title={`Print Official Form — ${selectedReq.controlNo || selectedReq.id}`}
             maxWidth="900px"
             footer={
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', width: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', width: '100%', flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setIsPrintOpen(false)}>Close</button>
                 <button type="button" className="btn btn-primary" onClick={() => printDocument()}><Printer size={15} /> Print</button>
               </div>
             }
           >
-            <div style={{ maxHeight: '75vh', overflowY: 'auto' }}>
+            <div className="jr-preview-sheet-wrap" style={{ overflowX: 'auto' }}>
               <JobRequestPrintSheet req={selectedReq} />
             </div>
           </Modal>

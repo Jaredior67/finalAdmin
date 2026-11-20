@@ -1188,7 +1188,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
               <div style={{ fontSize: '12px', fontWeight: '700', color: '#475569', textTransform: 'uppercase', marginBottom: '14px' }}>
                 Request Lifecycle Progress
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', textAlign: 'center' }}>
+              <div className="lifecycle-stepper-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', textAlign: 'center' }}>
                 {[
                   { step: 1, label: '1. Request Filed', done: true, active: false },
                   { step: 2, label: '2. Under Review', done: ['Under Review', 'Pending Final Approval', 'Awaiting Signatures', 'Approved', 'In Progress', 'Ongoing', 'On Hold', 'Completed'].includes(selectedTicketDetail.status), active: selectedTicketDetail.status === 'Under Review' },
@@ -1220,7 +1220,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
             </div>
 
             {/* Quick Meta Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px', marginBottom: '16px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px', marginBottom: '16px' }}>
               <div>
                 <span style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase' }}>Subject:</span>
                 <div style={{ fontWeight: '700', color: '#0f172a' }}>{selectedTicketDetail.title}</div>
@@ -1254,7 +1254,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
                   <CheckCircle size={18} color="#059669" />
                   <span style={{ fontWeight: '800', color: '#047857', fontSize: '14px' }}>APPROVED ✓</span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12.5px', color: '#047857' }}>
+                <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12.5px', color: '#047857' }}>
                   <div>
                     <span style={{ fontWeight: '700' }}>Approved by:</span> {selectedTicketDetail.approverName || 'Not recorded'}
                   </div>
@@ -1357,11 +1357,11 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
         title="Official Document (QF-HRM-15) — Client Satisfaction Measurement"
         maxWidth="840px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontSize: '12px', color: '#64748b' }}>
               Tracking: <strong>{selectedCsmPrint?.req?.controlNo || selectedCsmPrint?.req?.id || '—'}</strong>
             </span>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '8px' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedCsmPrint(null)}>Close</button>
               <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}>
                 <Printer size={14} /> Print / Save PDF
@@ -1371,10 +1371,12 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
         }
       >
         {selectedCsmPrint && (
-          <ClientSatisfactionPrintSheet
-            evaluation={selectedCsmPrint.eval}
-            request={selectedCsmPrint.req}
-          />
+          <div className="jr-preview-sheet-wrap">
+            <ClientSatisfactionPrintSheet
+              evaluation={selectedCsmPrint.eval}
+              request={selectedCsmPrint.req}
+            />
+          </div>
         )}
       </Modal>
 
@@ -1398,7 +1400,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
         title={`Revise Request: ${revisionTarget?.controlNo || revisionTarget?.id || ''}`}
         maxWidth="680px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', width: '100%' }}>
+          <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', width: '100%' }}>
             <button
               type="button"
               className="btn btn-secondary"
@@ -1458,7 +1460,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
             )}
 
             {/* Grid: Subject & Category */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#334155', marginBottom: '6px', textTransform: 'uppercase' }}>
                   Request Subject / Title *
@@ -1491,7 +1493,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
             </div>
 
             {/* Grid: Location & Risk Level */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#334155', marginBottom: '6px', textTransform: 'uppercase' }}>
                   Facility Location *
@@ -1528,23 +1530,15 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
               <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#334155', marginBottom: '6px', textTransform: 'uppercase' }}>
                 Immediate Supervisor *
               </label>
-              <div style={{ position: 'relative' }}>
+              <div className="jr-supervisor-wrap">
                 <input
                   type="text"
                   className="form-input"
                   value={revSupervisor || currentUser?.assignedSupervisor || currentUser?.supervisorName || 'Assigned Immediate Supervisor'}
                   disabled
-                  style={{ width: '100%', background: 'var(--bg-sunken)', color: '#0f172a', fontWeight: '600', cursor: 'default', paddingRight: '140px' }}
+                  style={{ width: '100%', background: 'var(--bg-sunken)', color: '#0f172a', fontWeight: '600', cursor: 'default' }}
                 />
-                <span style={{
-                  position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)',
-                  background: '#eff6ff',
-                  color: '#071746',
-                  fontSize: '11px', fontWeight: '700',
-                  padding: '2px 8px', borderRadius: '9999px',
-                  border: '1px solid #bfdbfe',
-                  whiteSpace: 'nowrap'
-                }}>
+                <span className="jr-supervisor-badge">
                   ✓ Assigned Supervisor
                 </span>
               </div>
@@ -1660,7 +1654,7 @@ export const FacultyStaffPortal = ({ activeTab = 'faculty-submit', onTabChange, 
             </div>
           }
         >
-          <div style={{ maxHeight: '72vh', overflowY: 'auto', padding: '8px' }}>
+          <div style={{ padding: '8px' }}>
             <JobRequestPrintSheet req={selectedReqForPrint} />
           </div>
         </Modal>

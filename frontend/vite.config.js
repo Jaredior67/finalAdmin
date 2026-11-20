@@ -7,6 +7,9 @@ const enableHttps = process.env.HTTPS === 'true' || process.env.VITE_HTTPS === '
 
 export default defineConfig({
   base: './',
+  optimizeDeps: {
+    include: ['qrcode'],
+  },
   plugins: [
     react(),
     ...(enableHttps ? [basicSsl()] : []),

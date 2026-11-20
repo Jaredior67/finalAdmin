@@ -1,7 +1,5 @@
 import React, { useMemo } from 'react';
-import { buildQrSvgModel, generateQrPngDataUrl } from '../../utils/qrCodeGenerator';
-
-export { buildQrSvgModel, generateQrPngDataUrl };
+import { buildQrSvgModel } from '../../utils/qrCodeGenerator';
 
 /**
  * Synchronous, real ISO/IEC 18004 QR code rendered as crisp vector SVG.

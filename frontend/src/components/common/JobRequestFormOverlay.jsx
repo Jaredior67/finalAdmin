@@ -25,11 +25,58 @@ const blankScope = () => ({
   airConditioning: { options: [], otherServicesText: '', description: '', dateComplied: '' },
 });
 
+const EXTRA_CATEGORY_SCOPES = {
+  'Safety & Compliance': {
+    key: 'safetyCompliance',
+    label: 'SAFETY & COMPLIANCE',
+    options: [
+      'Safety Inspection',
+      'Hazard Mitigation',
+      'Fire Safety / Extinguisher',
+      'Emergency Signage / Lighting',
+      'Sanitation / Health Compliance',
+      'Other Services',
+    ],
+  },
+  'Urgent Hazard': {
+    key: 'urgentHazard',
+    label: 'URGENT HAZARD',
+    options: [
+      'Emergency Hazard Mitigation',
+      'Safety Containment',
+      'Urgent Repair',
+      'Other Services',
+    ],
+  },
+};
+
+function getScopeSectionForCategory(category) {
+  if (!category) return null;
+  const tradeKey = CATEGORY_SCOPE_KEY[category];
+  if (tradeKey) {
+    const matched = SCOPE_SECTIONS.find(s => s.key === tradeKey);
+    if (matched) return matched;
+  }
+  if (EXTRA_CATEGORY_SCOPES[category]) {
+    return EXTRA_CATEGORY_SCOPES[category];
+  }
+  return {
+    key: 'general',
+    label: String(category).toUpperCase(),
+    options: [
+      'Inspection / Assessment',
+      'Repair / Maintenance',
+      'New Installation',
+      'Rehabilitation',
+      'Other Services',
+    ],
+  };
+}
+
 // Large, easy-to-type controls (44px targets, 14.5px type).
 const inputStyle = { width: '100%', minHeight: '44px', padding: '11px 13px', borderRadius: '8px', border: '1.5px solid #cbd5e1', fontSize: '14.5px', color: '#0f172a', background: '#ffffff' };
 const labelStyle = { fontSize: '12px', fontWeight: '800', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px', display: 'block' };
 const sectionBox = { border: '1px solid #e2e8f0', borderRadius: '12px', padding: '20px', background: '#ffffff' };
-const sectionTitle = { fontSize: '14px', fontWeight: '800', color: '#0f172a', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' };
 const checkStyle = { accentColor: '#001f9c', width: '17px', height: '17px', cursor: 'pointer', flexShrink: 0 };
 
 /* "Date of Request" on the official form, as a local calendar day.
@@ -297,7 +344,7 @@ export const JobRequestFormOverlay = ({
   const handleCategoryChange = (newCat) => {
     if (!newCat || newCat === form.category) return;
     const hasData = Object.values(form.scopeOfWorks).some(
-      s => (s.options && s.options.length > 0) || (s.description && s.description.trim())
+      s => (s?.options && s.options.length > 0) || (s?.description && s.description.trim()) || (s?.otherServicesText && s.otherServicesText.trim())
     );
     if (hasData) {
       setPendingCategory(newCat);
@@ -306,15 +353,13 @@ export const JobRequestFormOverlay = ({
     }
   };
 
-  // Single-select: clicking a scope option replaces any previous selection.
-  // Clicking the already-selected option deselects it.
-  const toggleScopeOption = (sectionKey, opt) => {
+  // Single-select dropdown handler: sets [opt] or [] when cleared.
+  const selectScopeOption = (sectionKey, opt) => {
     setForm(prev => {
       const sec = prev.scopeOfWorks[sectionKey] || { options: [], otherServicesText: '', description: '', dateComplied: '' };
-      const isCurrentlySelected = (sec.options || []).includes(opt);
-      const newOptions = isCurrentlySelected ? [] : [opt];
+      const newOptions = opt ? [opt] : [];
       // Clear otherServicesText when switching away from "Other Services"
-      const newOtherServicesText = opt === 'Other Services' && !isCurrentlySelected ? (sec.otherServicesText || '') : '';
+      const newOtherServicesText = opt === 'Other Services' ? (sec.otherServicesText || '') : '';
       return {
         ...prev,
         scopeOfWorks: {
@@ -328,7 +373,17 @@ export const JobRequestFormOverlay = ({
   const setScopeField = (sectionKey, field, value) => {
     setForm(prev => ({
       ...prev,
-      scopeOfWorks: { ...prev.scopeOfWorks, [sectionKey]: { ...prev.scopeOfWorks[sectionKey], [field]: value } },
+      scopeOfWorks: {
+        ...prev.scopeOfWorks,
+        [sectionKey]: {
+          options: [],
+          otherServicesText: '',
+          description: '',
+          dateComplied: '',
+          ...(prev.scopeOfWorks[sectionKey] || {}),
+          [field]: value,
+        },
+      },
     }));
   };
 
@@ -346,10 +401,10 @@ export const JobRequestFormOverlay = ({
     // requestedBy, office, and date are auto-filled from the user's profile and are read-only — no manual validation needed.
     if (!form.category) next.category = 'Select a main category.';
     if (!form.urgency) next.urgency = 'Select an urgency level.';
-    // Scope description is required when the category has a matching section
-    const scopeKey = CATEGORY_SCOPE_KEY[form.category];
-    if (scopeKey) {
-      const scopeDesc = form.scopeOfWorks[scopeKey]?.description?.trim();
+    // Scope description is required for every selected category
+    const activeScopeKey = getScopeSectionForCategory(form.category)?.key;
+    if (activeScopeKey) {
+      const scopeDesc = form.scopeOfWorks[activeScopeKey]?.description?.trim();
       if (!scopeDesc) next.scopeDescription = 'Add a description of work in the scope section below.';
     }
     setErrors(next);
@@ -409,11 +464,13 @@ export const JobRequestFormOverlay = ({
     setShowConfirmSubmit(true);
   };
 
-  // Auto-derive title and description from category + scope checkboxes
-  const scopeKey = CATEGORY_SCOPE_KEY[form.category];
+  // Auto-derive title and description from category + selected scope option
+  const scopeKey = getScopeSectionForCategory(form.category)?.key || null;
   const checkedOpts = scopeKey ? (form.scopeOfWorks[scopeKey]?.options || []) : [];
-  const autoTitle = form.title || (checkedOpts.length > 0
-    ? `${form.category} — ${checkedOpts.join(', ')}`
+  const otherText = scopeKey ? (form.scopeOfWorks[scopeKey]?.otherServicesText?.trim() || '') : '';
+  const scopeSummary = checkedOpts.map(o => (o === 'Other Services' && otherText ? `Other: ${otherText}` : o));
+  const autoTitle = form.title || (scopeSummary.length > 0
+    ? `${form.category} — ${scopeSummary.join(', ')}`
     : `${form.category || 'General'} service request`);
   const autoDescription = form.description || (scopeKey
     ? (form.scopeOfWorks[scopeKey]?.description?.trim() || autoTitle)
@@ -517,155 +574,88 @@ export const JobRequestFormOverlay = ({
 
   return (
     <>
-    <Modal isOpen={isOpen} onClose={onClose} title="Job Request Form" subtitle="QF-PDAS-DC-01 · Revision 00 · Effective Feb 3, 2025" maxWidth="920px"
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      className="jr-form-modal"
+      title="Job Request Form"
+      subtitle="QF-PDAS-DC-01 · Revision 00 · Effective Feb 3, 2025"
+      maxWidth="920px"
       footer={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '12px', flexWrap: 'wrap' }}>
+        <div className="jr-form-footer">
           <button
             type="button"
+            className="jr-footer-cancel"
             onClick={onClose}
             disabled={saving}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#475569',
-              fontSize: '14px',
-              fontWeight: '600',
-              cursor: 'pointer',
-              padding: '10px 14px'
-            }}
           >
             Cancel
           </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="jr-form-footer-actions">
             <button
               type="button"
+              className="jr-footer-draft"
               onClick={() => handleSave(false, true)}
               disabled={saving}
-              style={{
-                background: '#ffffff',
-                border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                color: '#0f172a',
-                fontSize: '14px',
-                fontWeight: '600',
-                cursor: 'pointer',
-                padding: '10px 18px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.03)'
-              }}
             >
               {saving ? <Spinner size={14} color="#475569" /> : null}
               <span>Save draft</span>
             </button>
             <button
               type="button"
+              className="jr-footer-submit"
               onClick={() => promptSubmitApproval(false)}
               disabled={saving}
-              style={{
-                background: '#071746',
-                border: 'none',
-                borderRadius: '8px',
-                color: '#ffffff',
-                fontSize: '14px',
-                fontWeight: '700',
-                cursor: 'pointer',
-                padding: '10px 22px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 2px 6px rgba(7, 23, 70, 0.18)'
-              }}
             >
               {saving ? <Spinner size={14} color="#ffffff" /> : null}
               <span>Submit request</span>
             </button>
           </div>
         </div>
-      }>
-      
-        {/* Top Tab Bar & Draft status */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          borderBottom: '1px solid #e2e8f0',
-          marginBottom: '20px',
-          paddingBottom: '0',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}>
-          <div style={{ display: 'flex', gap: '24px' }}>
-            <button
-              type="button"
-              onClick={() => setView('form')}
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: '0 0 12px 0',
-                fontSize: '14.5px',
-                fontWeight: view === 'form' ? '700' : '600',
-                color: view === 'form' ? '#0f172a' : '#64748b',
-                borderBottom: view === 'form' ? '2.5px solid #d97706' : '2.5px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              Request details
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('preview')}
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: '0 0 12px 0',
-                fontSize: '14.5px',
-                fontWeight: view === 'preview' ? '700' : '600',
-                color: view === 'preview' ? '#0f172a' : '#64748b',
-                borderBottom: view === 'preview' ? '2.5px solid #d97706' : '2.5px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              Official form preview
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', fontSize: '12.5px', paddingBottom: '12px' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#475569' }}>
-              <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-              <span>{lastSaved ? `Draft saved ${formatDraftTime(lastSaved)}` : 'Draft saved'}</span>
-            </span>
-            {hasDraft && (
-              <button
-                type="button"
-                onClick={handleClearDraft}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#2563eb',
-                  cursor: 'pointer',
-                  padding: 0,
-                  fontSize: '12.5px',
-                  fontWeight: '600'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.textDecoration = 'underline'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.textDecoration = 'none'; }}
-              >
-                Clear draft
-              </button>
-            )}
-          </div>
+      }
+    >
+      {/* Top Tab Bar & Draft status */}
+      <div className="jr-form-topbar">
+        <div className="jr-form-tabs">
+          <button
+            type="button"
+            className={`jr-form-tab${view === 'form' ? ' is-active' : ''}`}
+            onClick={() => setView('form')}
+          >
+            Request details
+          </button>
+          <button
+            type="button"
+            className={`jr-form-tab${view === 'preview' ? ' is-active' : ''}`}
+            onClick={() => setView('preview')}
+          >
+            Official form preview
+          </button>
         </div>
 
+        <div className="jr-form-draft-bar">
+          <span className="jr-form-draft-status">
+            <span className="jr-form-draft-dot" />
+            <span>{lastSaved ? `Draft saved ${formatDraftTime(lastSaved)}` : 'Draft saved'}</span>
+          </span>
+          {hasDraft && (
+            <button
+              type="button"
+              className="jr-form-clear-draft"
+              onClick={handleClearDraft}
+            >
+              Clear draft
+            </button>
+          )}
+        </div>
+      </div>
+
         {view === 'form' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {Object.keys(errors).length > 0 && (
               <div role="alert" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '12px 14px' }}>
                 <AlertCircle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '1px' }} />
-                <div>
+                <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#991b1b', marginBottom: '4px' }}>Please fix the following before continuing:</div>
                   <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px', color: '#b91c1c', lineHeight: 1.5 }}>
                     {Object.values(errors).map((msg, i) => <li key={i}>{msg}</li>)}
@@ -682,7 +672,7 @@ export const JobRequestFormOverlay = ({
                 borderRadius: '10px', padding: '12px 14px'
               }}>
                 <AlertTriangle size={18} color="#15803d" style={{ flexShrink: 0, marginTop: '1px' }} />
-                <div style={{ fontSize: '13px', color: '#166534', lineHeight: 1.6 }}>
+                <div style={{ fontSize: '13px', color: '#166534', lineHeight: 1.55, minWidth: 0 }}>
                   <strong>Campus Administrator Self-Filed Request</strong><br />
                   As Campus Administrator, you will act as <em>Requester</em>, <em>Immediate Supervisor</em>, and <em>Approver</em> for this request.
                   It will be stamped <strong>Approved</strong> immediately and forwarded directly to the <strong>System Administrator</strong> for technician assignment — no further approval steps required.
@@ -691,7 +681,7 @@ export const JobRequestFormOverlay = ({
             )}
 
             {/* Section 1: LOCATION */}
-            <div>
+            <div className="jr-step-section">
               <JobRequestLocationStep
                 buildingIndex={buildingIndex}
                 value={{ building: form.building, floor: form.floor, room: form.room, location: form.location }}
@@ -703,11 +693,12 @@ export const JobRequestFormOverlay = ({
             </div>
 
             {/* Section 2: Requester Details & Supervisory Endorsement */}
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginBottom: '14px' }}>
-                2 Requester &amp; supervisory endorsement
+            <div className="jr-step-section">
+              <div className="jr-step-heading">
+                <span className="jr-step-num">2</span>
+                <span>Requester &amp; supervisory endorsement</span>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '14px', marginBottom: '14px' }}>
+              <div className="jr-meta-grid">
                 <FormField label="Tracking number" htmlFor="jr-tracking" style={{ marginBottom: 0 }}>
                   <TextInput id="jr-tracking" value={trackingLabel} disabled style={{ background: 'var(--bg-sunken)', color: resolvedTracking ? '#001f9c' : '#64748b', fontWeight: resolvedTracking ? '700' : '500' }} />
                 </FormField>
@@ -739,54 +730,41 @@ export const JobRequestFormOverlay = ({
               </div>
 
               <FormField label="Immediate Supervisor" htmlFor="jr-supervisor" style={{ marginBottom: 0 }}>
-                {isCampusAdminFiling ? (
-                  <div style={{ position: 'relative' }}>
-                    <TextInput
-                      id="jr-supervisor"
-                      value={supQuery || 'Campus Administrator'}
-                      disabled
-                      readOnly
-                      style={{ background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: '700', paddingRight: '130px' }}
-                    />
-                    <span style={{
-                      position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)',
-                      background: '#dcfce7', color: '#15803d', fontSize: '11px', fontWeight: '800',
-                      padding: '2px 8px', borderRadius: '9999px', border: '1px solid #86efac',
-                      whiteSpace: 'nowrap'
-                    }}>✓ Self-endorsed</span>
-                  </div>
-                ) : (
-                  <div style={{ position: 'relative' }}>
-                    <TextInput
-                      id="jr-supervisor"
-                      value={form.immediateSupervisor || supQuery || 'Assigned Department Supervisor'}
-                      disabled
-                      readOnly
-                      style={{
-                        background: 'var(--bg-sunken)',
-                        border: '1px solid var(--border-color)',
-                        color: 'var(--text-main, #0f172a)',
-                        fontWeight: '600',
-                        paddingRight: '160px'
-                      }}
-                    />
-                    <span style={{
-                      position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)',
-                      background: '#ecfdf5', color: '#047857', fontSize: '11px', fontWeight: '700',
-                      padding: '3px 9px', borderRadius: '9999px', border: '1px solid #a7f3d0',
-                      whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px'
-                    }}>✓ Assigned Supervisor</span>
-                  </div>
-                )}
+                <div className="jr-supervisor-wrap">
+                  <TextInput
+                    id="jr-supervisor"
+                    value={
+                      isCampusAdminFiling
+                        ? (supQuery || 'Campus Administrator')
+                        : (form.immediateSupervisor || supQuery || 'Assigned Department Supervisor')
+                    }
+                    disabled
+                    readOnly
+                    style={
+                      isCampusAdminFiling
+                        ? { background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: '700' }
+                        : {
+                            background: 'var(--bg-sunken)',
+                            border: '1px solid var(--border-color)',
+                            color: 'var(--text-main, #0f172a)',
+                            fontWeight: '600'
+                          }
+                    }
+                  />
+                  <span className={`jr-supervisor-badge${isCampusAdminFiling ? ' is-self' : ''}`}>
+                    {isCampusAdminFiling ? '✓ Self-endorsed' : '✓ Assigned Supervisor'}
+                  </span>
+                </div>
               </FormField>
             </div>
 
             {/* Section 3: Work Classification & Urgency Level */}
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginBottom: '14px' }}>
-                3 Work classification &amp; urgency level
+            <div className="jr-step-section">
+              <div className="jr-step-heading">
+                <span className="jr-step-num">3</span>
+                <span>Work classification &amp; urgency level</span>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '14px' }}>
+              <div className="jr-two-col-grid">
                 <FormField label="Main Category" required htmlFor="jr-category" error={errors.category} style={{ marginBottom: 0 }}>
                   <SelectInput id="jr-category" value={form.category} onChange={e => handleCategoryChange(e.target.value)}>
                     <option value="" disabled>Select category</option>
@@ -806,107 +784,72 @@ export const JobRequestFormOverlay = ({
               {/* High priority institutional triage banner */}
               {(form.urgency === 'High' || form.urgency === 'High Risk' || /high|urgent|emergency|critical/i.test(String(form.urgency || ''))) && (
                 <div style={{
-                  display: 'flex', alignItems: 'flex-start', gap: '12px',
+                  display: 'flex', alignItems: 'flex-start', gap: '10px',
                   background: '#fff1f2', border: '1.5px solid #fecdd3',
-                  borderRadius: '10px', padding: '14px 16px', marginTop: '14px'
+                  borderRadius: '10px', padding: '12px 14px', marginTop: '12px'
                 }}>
-                  <AlertTriangle size={20} color="#dc2626" style={{ flexShrink: 0, marginTop: '1px' }} />
-                  <div style={{ fontSize: '13px', color: '#881337', lineHeight: 1.55 }}>
+                  <AlertTriangle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div style={{ fontSize: '13px', color: '#881337', lineHeight: 1.5, minWidth: 0 }}>
                     <strong style={{ color: '#991b1b' }}>High Priority Flagged:</strong> This request will be highlighted in red and prioritized at the top of the queue for expedited administrative review and technician dispatch. Complete all standard fields below in full.
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Section 4: Scope — only the section matching the chosen category */}
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginBottom: '14px' }}>
-                4 Area / Scope of work checklist
+            {/* Section 4: Scope — dropdown matching the chosen category */}
+            <div className="jr-step-section">
+              <div className="jr-step-heading">
+                <span className="jr-step-num">4</span>
+                <span>Area / Scope of work</span>
               </div>
               {!form.category ? (
                 <div style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  gap: '10px', padding: '28px 16px',
-                  color: '#94a3b8', fontSize: '14px', textAlign: 'center',
+                  gap: '10px', padding: '22px 14px',
+                  color: '#64748b', fontSize: '13.5px', textAlign: 'center',
                   border: '1.5px dashed #cbd5e1', borderRadius: '10px',
                   background: 'var(--bg-sunken)'
                 }}>
-                  ← Select a Main Category above to see the scope options
+                  Select a Main Category above to see the scope options
                 </div>
               ) : (() => {
-                const matchedSec = SCOPE_SECTIONS.find(s => s.key === CATEGORY_SCOPE_KEY[form.category]);
-                if (!matchedSec) {
-                  return (
-                    <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '16px', background: 'var(--bg-sunken)' }}>
-                      <div style={{ fontSize: '13px', color: '#64748b', marginBottom: '10px' }}>
-                        No predefined scope options for <strong>{form.category}</strong>. Describe the work needed below.
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                        <label style={{ ...labelStyle, marginBottom: 0 }}>Description of Work <span style={{ color: '#dc2626' }}>*</span></label>
-                        <span style={{ fontSize: '12px', color: countWords(form.scopeOfWorks.electrical?.description || '') > DESCRIPTION_WORD_LIMIT ? '#dc2626' : '#64748b' }}>
-                          {countWords(form.scopeOfWorks.electrical?.description || '')} / {DESCRIPTION_WORD_LIMIT} words
-                        </span>
-                      </div>
-                      <textarea
-                        value={form.scopeOfWorks.electrical?.description || ''}
-                        onChange={e => {
-                          const text = e.target.value;
-                          if (countWords(text) > DESCRIPTION_WORD_LIMIT) {
-                            setScopeField('electrical', 'description', clampWords(text, DESCRIPTION_WORD_LIMIT));
-                          } else {
-                            setScopeField('electrical', 'description', text);
-                          }
-                          if (errors.scopeDescription) setErrors(prev => { const n = { ...prev }; delete n.scopeDescription; return n; });
-                        }}
-                        rows={4}
-                        placeholder="Describe the work needed..."
-                        style={{ ...inputStyle, resize: 'vertical', lineHeight: 1.6 }}
-                      />
-                      {errors.scopeDescription && (
-                        <div style={{ color: '#dc2626', fontSize: '12px', marginTop: '4px' }}>{errors.scopeDescription}</div>
-                      )}
-                    </div>
-                  );
-                }
-                const data = form.scopeOfWorks[matchedSec.key] || { options: [], description: '', dateComplied: '' };
+                const activeSec = getScopeSectionForCategory(form.category);
+                const data = form.scopeOfWorks[activeSec.key] || { options: [], otherServicesText: '', description: '', dateComplied: '' };
                 return (
-                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '18px', background: 'var(--bg-sunken)' }}>
-                    <div style={{ fontSize: '13.5px', fontWeight: '800', color: '#001f9c', marginBottom: '12px' }}>{matchedSec.label}</div>
-                    {/* Scope options — single-select radio chips */}
-                    <div className="jr-scope-options-grid">
-                      {matchedSec.options.map(opt => {
-                        const isChecked = (data.options || []).includes(opt);
-                        return (
-                          <label
-                            key={opt}
-                            className={`jr-scope-chip ${isChecked ? 'is-checked' : ''}`}
-                          >
-                            <input
-                              type="radio"
-                              name={`scope-${matchedSec.key}`}
-                              checked={isChecked}
-                              onChange={() => toggleScopeOption(matchedSec.key, opt)}
-                              style={checkStyle}
-                            />
-                            <span>{opt}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                  <div className="jr-scope-card">
+                    <div style={{ fontSize: '12.5px', fontWeight: '800', color: '#001f9c', letterSpacing: '0.03em', marginBottom: '10px' }}>{activeSec.label}</div>
+                    {/* Scope option — single-select dropdown */}
+                    <FormField
+                      label="Scope of Work"
+                      htmlFor={`jr-scope-${activeSec.key}`}
+                      style={{ marginBottom: '12px' }}
+                    >
+                      <SelectInput
+                        id={`jr-scope-${activeSec.key}`}
+                        value={(data.options && data.options[0]) || ''}
+                        onChange={e => selectScopeOption(activeSec.key, e.target.value)}
+                        style={{ background: '#ffffff' }}
+                      >
+                        <option value="">Select scope of work…</option>
+                        {activeSec.options.map(opt => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </SelectInput>
+                    </FormField>
                     {/* "Other Services" free-text input */}
                     {(data.options || []).includes('Other Services') && (
-                      <div style={{ marginTop: '10px', marginBottom: '6px' }}>
+                      <div style={{ marginTop: '10px', marginBottom: '10px' }}>
                         <label style={labelStyle}>Please specify other services <span style={{ color: '#dc2626' }}>*</span></label>
                         <input
                           type="text"
                           placeholder="Describe the other service needed..."
                           value={data.otherServicesText || ''}
-                          onChange={e => setScopeField(matchedSec.key, 'otherServicesText', e.target.value)}
+                          onChange={e => setScopeField(activeSec.key, 'otherServicesText', e.target.value)}
                           style={inputStyle}
                         />
                       </div>
                     )}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', marginTop: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px 8px', marginBottom: '6px', marginTop: '12px' }}>
                       <label style={{ ...labelStyle, marginBottom: 0 }}>Description of Work <span style={{ color: '#dc2626' }}>*</span></label>
                       <span style={{ fontSize: '12px', color: countWords(data.description || '') > DESCRIPTION_WORD_LIMIT ? '#dc2626' : '#64748b' }}>
                         {countWords(data.description || '')} / {DESCRIPTION_WORD_LIMIT} words
@@ -917,15 +860,15 @@ export const JobRequestFormOverlay = ({
                       onChange={e => {
                         const text = e.target.value;
                         if (countWords(text) > DESCRIPTION_WORD_LIMIT) {
-                          setScopeField(matchedSec.key, 'description', clampWords(text, DESCRIPTION_WORD_LIMIT));
+                          setScopeField(activeSec.key, 'description', clampWords(text, DESCRIPTION_WORD_LIMIT));
                         } else {
-                          setScopeField(matchedSec.key, 'description', text);
+                          setScopeField(activeSec.key, 'description', text);
                         }
                         if (errors.scopeDescription) setErrors(prev => { const n = { ...prev }; delete n.scopeDescription; return n; });
                       }}
                       rows={4}
                       placeholder="Describe the work needed for this area..."
-                      style={{ ...inputStyle, marginBottom: errors.scopeDescription ? '4px' : '14px', resize: 'vertical', lineHeight: 1.6 }}
+                      style={{ ...inputStyle, marginBottom: errors.scopeDescription ? '4px' : '0', resize: 'vertical', lineHeight: 1.6 }}
                     />
                     {errors.scopeDescription && (
                       <div style={{ color: '#dc2626', fontSize: '12px', marginTop: '4px' }}>{errors.scopeDescription}</div>
@@ -936,32 +879,29 @@ export const JobRequestFormOverlay = ({
             </div>
 
             {/* Section 5: Photo / Evidence Upload */}
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginBottom: '14px' }}>
-                5 Photo attachment (Optional)
+            <div className="jr-step-section">
+              <div className="jr-step-heading">
+                <span className="jr-step-num">5</span>
+                <span>Photo attachment (Optional)</span>
               </div>
-              <div style={{
-                border: '1.5px dashed #cbd5e1', borderRadius: '10px', padding: '16px',
-                display: 'flex', alignItems: 'center', gap: '14px', background: '#ffffff',
-                flexWrap: 'wrap'
-              }}>
+              <div className="jr-photo-dropzone">
                 {photoPreview ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <img src={photoPreview} alt="Preview" style={{ width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
-                    <div>
-                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a' }}>{photoName || 'Photo attached'}</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%', minWidth: 0 }}>
+                    <img src={photoPreview} alt="Preview" style={{ width: '56px', height: '56px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #cbd5e1', flexShrink: 0 }} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a', overflowWrap: 'anywhere', lineHeight: 1.35 }}>{photoName || 'Photo attached'}</div>
                       <button
                         type="button"
                         onClick={() => { setPhotoPreview(null); setPhotoName(''); }}
-                        style={{ background: 'none', border: 'none', color: '#dc2626', fontSize: '12px', cursor: 'pointer', padding: 0, marginTop: '4px' }}
+                        style={{ background: 'none', border: 'none', color: '#dc2626', fontSize: '12.5px', fontWeight: '600', cursor: 'pointer', padding: '4px 0', marginTop: '2px' }}
                       >
                         Remove photo
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#001f9c', fontSize: '13px', fontWeight: '700' }}>
-                    <ImagePlus size={18} />
+                  <label className="jr-photo-trigger">
+                    <ImagePlus size={18} style={{ flexShrink: 0 }} />
                     <span>Upload photo / area attachment</span>
                     <input
                       type="file"
@@ -983,9 +923,12 @@ export const JobRequestFormOverlay = ({
 
             {/* Action Taken (If Allowed) */}
             {allowActionTaken && (
-              <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '16px' }}>
-                <div style={sectionTitle}><Stamp size={17} color="#001f9c" /> Action Taken (PDAS)</div>
-                <label style={{ display: 'flex', gap: '10px', fontSize: '14.5px', fontWeight: '700', marginBottom: '8px', cursor: 'pointer', alignItems: 'center' }}>
+              <div className="jr-step-section">
+                <div className="jr-step-heading">
+                  <Stamp size={16} color="#001f9c" />
+                  <span>Action Taken (PDAS)</span>
+                </div>
+                <label className="jr-action-radio-label">
                   <input
                     type="radio"
                     name="actionTakenMain"
@@ -1000,17 +943,17 @@ export const JobRequestFormOverlay = ({
                     }))}
                     style={checkStyle}
                   />
-                  Endorsed to Design Team
+                  <span>Endorsed to Design Team</span>
                 </label>
                 {form.actionTaken.endorsedDesignTeam.checked && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '10px', marginBottom: '12px', paddingLeft: '8px' }}>
-                    <label style={{ fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.detailedPlan} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, detailedPlan: e.target.checked } } }))} style={checkStyle} /> Detailed Plan</label>
-                    <label style={{ fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.powBoq} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, powBoq: e.target.checked } } }))} style={checkStyle} /> POW &amp; BOQ</label>
+                  <div className="jr-action-subgrid">
+                    <label className="jr-action-check-label"><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.detailedPlan} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, detailedPlan: e.target.checked } } }))} style={checkStyle} /> <span>Detailed Plan</span></label>
+                    <label className="jr-action-check-label"><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.powBoq} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, powBoq: e.target.checked } } }))} style={checkStyle} /> <span>POW &amp; BOQ</span></label>
                     <input placeholder="Received by" value={form.actionTaken.endorsedDesignTeam.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, receivedBy: e.target.value } } }))} style={inputStyle} />
                     <input type="date" value={form.actionTaken.endorsedDesignTeam.date ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, date: e.target.value } } }))} style={inputStyle} />
                   </div>
                 )}
-                <label style={{ display: 'flex', gap: '10px', fontSize: '14.5px', fontWeight: '700', marginBottom: '8px', cursor: 'pointer', alignItems: 'center' }}>
+                <label className="jr-action-radio-label">
                   <input
                     type="radio"
                     name="actionTakenMain"
@@ -1025,15 +968,15 @@ export const JobRequestFormOverlay = ({
                     }))}
                     style={checkStyle}
                   />
-                  Endorsed to GSM Head for Work Order
+                  <span>Endorsed to GSM Head for Work Order</span>
                 </label>
                 {form.actionTaken.endorsedGSMHead.checked && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '10px', marginBottom: '12px', paddingLeft: '8px' }}>
+                  <div className="jr-action-subgrid">
                     <input placeholder="Received by" value={form.actionTaken.endorsedGSMHead.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedGSMHead: { ...p.actionTaken.endorsedGSMHead, receivedBy: e.target.value } } }))} style={inputStyle} />
                     <input type="date" value={form.actionTaken.endorsedGSMHead.date ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedGSMHead: { ...p.actionTaken.endorsedGSMHead, date: e.target.value } } }))} style={inputStyle} />
                   </div>
                 )}
-                <label style={{ display: 'flex', gap: '10px', fontSize: '14.5px', fontWeight: '700', marginBottom: '8px', cursor: 'pointer', alignItems: 'center' }}>
+                <label className="jr-action-radio-label">
                   <input
                     type="radio"
                     name="actionTakenMain"
@@ -1048,10 +991,10 @@ export const JobRequestFormOverlay = ({
                     }))}
                     style={checkStyle}
                   />
-                  Returned to Client
+                  <span>Returned to Client</span>
                 </label>
                 {form.actionTaken.returnedToClient.checked && (
-                  <div style={{ display: 'grid', gap: '10px', paddingLeft: '8px' }}>
+                  <div className="jr-action-subgrid jr-action-subgrid--single">
                     <input placeholder="Reason" value={form.actionTaken.returnedToClient.reason ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, reason: e.target.value } } }))} style={inputStyle} />
                     <input placeholder="Remarks" value={form.actionTaken.returnedToClient.remarks ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, remarks: e.target.value } } }))} style={inputStyle} />
                   </div>
@@ -1060,15 +1003,11 @@ export const JobRequestFormOverlay = ({
             )}
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{
-              background: 'var(--bg-sunken)',
-              border: '1px solid #e2e8f0',
-              borderRadius: '12px',
-              padding: '16px',
-              maxHeight: '70vh',
-              overflowY: 'auto'
-            }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div className="jr-mobile-preview-hint">
+              Swipe sideways to inspect the full QF-PDAS-DC-01 form
+            </div>
+            <div className="jr-preview-sheet-wrap">
               <div style={{ minWidth: '600px', maxWidth: '820px', margin: '0 auto', background: '#ffffff', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
                 <JobRequestPrintSheet req={previewReq} />
               </div>
@@ -1132,7 +1071,7 @@ export const JobRequestFormOverlay = ({
               </>
             )}
           </div>
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="jr-confirm-actions">
             <button
               type="button"
               className="btn btn-secondary"
@@ -1181,9 +1120,9 @@ export const JobRequestFormOverlay = ({
             <div style={{ fontSize: '16px', fontWeight: '800', color: '#0f172a' }}>Change Category?</div>
           </div>
           <p style={{ color: '#64748b', fontSize: '14px', lineHeight: 1.6, marginBottom: '20px' }}>
-            Switching to <strong>{pendingCategory}</strong> will clear the scope checkboxes and description you've already filled in. This cannot be undone.
+            Switching to <strong>{pendingCategory}</strong> will clear the selected scope of work and description you've already filled in. This cannot be undone.
           </p>
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="jr-confirm-actions">
             <button
               type="button"
               className="btn btn-secondary"

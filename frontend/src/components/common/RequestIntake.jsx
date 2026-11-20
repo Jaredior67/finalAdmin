@@ -325,7 +325,7 @@ export const RequestFiledConfirmation = ({ intake, onTrack }) => {
       <div style={{
         display: 'inline-block', background: '#eff6ff', border: '1px solid #bfdbfe',
         color: '#001f9c', fontWeight: '800', padding: '6px 14px', borderRadius: '8px',
-        fontSize: '14px', marginBottom: '12px'
+        fontSize: '14px', marginBottom: '12px', maxWidth: '100%', overflowWrap: 'anywhere'
       }}>
         Tracking Reference: {rec.controlNo || rec.id}
       </div>
@@ -362,7 +362,7 @@ export const RequestFiledConfirmation = ({ intake, onTrack }) => {
         </div>
       </div>
 
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+      <div className="jr-filed-actions" style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
         <button type="button" className="btn btn-primary" onClick={intake.openPrint}>
           <Printer size={16} />
           Print the official form
@@ -532,14 +532,15 @@ export const RequestIntake = ({ intake, allowActionTaken = false }) => (
     <Modal
       isOpen={intake.isPrintOpen}
       onClose={intake.closeAll}
+      className="jr-form-modal"
       title="Official PDAS Job Request Form (QF-PDAS-DC-01)"
       maxWidth="760px"
       footer={
-        <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+        <div className="jr-print-modal-footer">
           <span style={{ fontSize: '12px', color: '#64748b' }}>
             Control number: {intake.filed?.controlNo || 'PENDING'}
           </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="jr-print-modal-actions">
             <button type="button" className="btn btn-secondary btn-sm" onClick={intake.closeAll}>
               Close
             </button>
@@ -550,7 +551,14 @@ export const RequestIntake = ({ intake, allowActionTaken = false }) => (
         </div>
       }
     >
-      {intake.filed && <JobRequestPrintSheet req={intake.filed} />}
+      <div className="jr-mobile-preview-hint" style={{ marginBottom: '10px' }}>
+        Swipe sideways to inspect the full QF-PDAS-DC-01 form
+      </div>
+      <div className="jr-preview-sheet-wrap">
+        <div style={{ minWidth: '600px', maxWidth: '780px', margin: '0 auto', background: '#ffffff' }}>
+          {intake.filed && <JobRequestPrintSheet req={intake.filed} />}
+        </div>
+      </div>
     </Modal>
 
     {intake.filed && (

@@ -71,7 +71,7 @@ export const WorkOrderDialogs = ({
         title={`Field Status & Labor Log: ${task.controlNo || ''}`}
         maxWidth="600px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', width: '100%' }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               {isCompleted ? 'Close' : 'Cancel'}
             </button>
@@ -117,7 +117,7 @@ export const WorkOrderDialogs = ({
         <fieldset disabled={isCompleted} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
           <div className="form-group">
             <label className="form-label">Set Maintenance Progress Status *</label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+            <div className="work-status-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
               {STATUS_TARGETS.map((s) => {
                 const isSelected = targetStatus === s.value;
                 return (
@@ -348,7 +348,7 @@ export const WorkOrderDialogs = ({
             </div>
           )}
 
-          <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <div className="form-actions-bar" style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               Cancel
             </button>
@@ -394,7 +394,7 @@ export const WorkOrderDialogs = ({
           </div>
         }
       >
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px', marginBottom: '16px' }}>
+        <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontSize: '13px', marginBottom: '16px' }}>
           <div>
             <span style={{ fontSize: '11px', color: '#64748b', textTransform: 'uppercase' }}>Subject:</span>
             <div style={{ fontWeight: '700', color: '#0f172a' }}>{task.title}</div>
@@ -503,7 +503,9 @@ export const WorkOrderDialogs = ({
           </div>
         }
       >
-        <PDASJobRequestFormDocument req={task} />
+        <div className="jr-preview-sheet-wrap">
+          <PDASJobRequestFormDocument req={task} />
+        </div>
       </Modal>
 
       {/* ---------- 5. Printable Maintenance Technical Assessment & Flag Report (QF-PDAS-TA-02) ---------- */}
@@ -529,7 +531,9 @@ export const WorkOrderDialogs = ({
           </div>
         }
       >
-        <TechnicalAssessmentReportSheet req={task} />
+        <div className="jr-preview-sheet-wrap">
+          <TechnicalAssessmentReportSheet req={task} />
+        </div>
       </Modal>
       {dialog === 'flag-report' && (
         <PrintPortal>

@@ -152,14 +152,14 @@ export const SettingsModal = ({ isOpen, onClose }) => {
         {modalTab === 'profile' && (
           <div>
             {/* Avatar block */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', marginBottom: '18px', padding: '14px', background: 'var(--bg-sunken)', border: '1px solid #e2e8f0', borderRadius: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <div className="user-avatar-circle" style={{ backgroundColor: avatarColor, width: '56px', height: '56px', fontSize: '22px', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '18px', padding: '14px', background: 'var(--bg-sunken)', border: '1px solid #e2e8f0', borderRadius: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 200px' }}>
+                <div className="user-avatar-circle" style={{ backgroundColor: avatarColor, width: '56px', height: '56px', fontSize: '22px', overflow: 'hidden', flexShrink: 0 }}>
                   {photo ? <img src={photo} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : (currentUser?.initial || currentUser?.name?.charAt(0) || 'U')}
                 </div>
-                <div>
-                  <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '14px' }}>{name || 'FixIT User'}</div>
-                  <div style={{ fontSize: '12px', color: '#64748b' }}>{currentUser?.email || 'user@gmail.com'}</div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '14px', overflowWrap: 'anywhere' }}>{name || 'FixIT User'}</div>
+                  <div style={{ fontSize: '12px', color: '#64748b', overflowWrap: 'anywhere' }}>{currentUser?.email || 'user@gmail.com'}</div>
                 </div>
               </div>
 
@@ -176,7 +176,7 @@ export const SettingsModal = ({ isOpen, onClose }) => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
               <div className="form-group">
                 <label className="form-label">Full name *</label>
                 <input className="form-input" value={name ?? ''} onChange={event => setName(event.target.value)} required />
@@ -187,7 +187,7 @@ export const SettingsModal = ({ isOpen, onClose }) => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
               <div className="form-group">
                 <label className="form-label">Department / Office</label>
                 <input className="form-input" value={department ?? ''} onChange={event => setDepartment(event.target.value)} />
@@ -198,7 +198,7 @@ export const SettingsModal = ({ isOpen, onClose }) => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
               <div className="form-group">
                 <label className="form-label">Contact number</label>
                 <input className="form-input" value={phone ?? ''} onChange={event => setPhone(event.target.value)} placeholder="+63 917 123 4567" />
@@ -300,7 +300,7 @@ export const SettingsModal = ({ isOpen, onClose }) => {
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
+        <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose} style={{ flex: 1 }}>
             Cancel
           </button>

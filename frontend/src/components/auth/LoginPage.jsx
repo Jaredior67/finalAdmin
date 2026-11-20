@@ -814,7 +814,7 @@ export const LoginPage = () => {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '20px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '20px' }}>
               <button
                 type="button"
                 style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer', fontWeight: 500, fontSize: '13px' }}
@@ -903,7 +903,7 @@ export const LoginPage = () => {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'space-between', alignItems: 'center', marginTop: '20px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', justifyContent: 'space-between', alignItems: 'center', marginTop: '20px' }}>
               <button
                 type="button"
                 style={{ padding: '8px 14px', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontSize: '13px', color: '#475569', fontWeight: 600 }}
@@ -916,7 +916,7 @@ export const LoginPage = () => {
               >
                 ← Change Email
               </button>
-              <div style={{ display: 'flex', gap: '10px' }}>
+              <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer', fontWeight: 500, fontSize: '13px' }}
@@ -967,7 +967,7 @@ export const LoginPage = () => {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '20px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '20px' }}>
               <button
                 type="button"
                 style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer', fontWeight: 500, fontSize: '13px' }}

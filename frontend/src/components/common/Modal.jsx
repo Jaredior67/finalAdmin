@@ -4,7 +4,7 @@ import { X, ArrowLeft } from 'lucide-react';
 
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
-export const Modal = ({ isOpen, onClose, onBack, title, subtitle = null, children, footer, maxWidth = '680px' }) => {
+export const Modal = ({ isOpen, onClose, onBack, title, subtitle = null, children, footer, maxWidth = '680px', className = '' }) => {
   const titleId = useId();
   const cardRef = useRef(null);
   const prevFocusRef = useRef(null);
@@ -83,12 +83,12 @@ export const Modal = ({ isOpen, onClose, onBack, title, subtitle = null, childre
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="modal-card"
+        className={`modal-card${className ? ` ${className}` : ''}`}
         style={{ width: '100%', maxWidth: `min(${maxWidth}, calc(100vw - 24px))` }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', padding: '20px 24px', borderBottom: '1px solid #e2e8f0' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', minWidth: 0, flex: 1 }}>
             {onBack && (
               <button
                 type="button"
@@ -116,9 +116,9 @@ export const Modal = ({ isOpen, onClose, onBack, title, subtitle = null, childre
                 <span>Back</span>
               </button>
             )}
-            <div>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <h3 className="modal-title" id={titleId} style={{ margin: 0, fontSize: '18px', fontWeight: '700', color: '#071746' }}>{title}</h3>
-              {subtitle && <div style={{ fontSize: '12.5px', color: 'var(--text-muted, #64748b)', fontWeight: '500', marginTop: '3px' }}>{subtitle}</div>}
+              {subtitle && <div className="modal-subtitle" style={{ fontSize: '12.5px', color: 'var(--text-muted, #64748b)', fontWeight: '500', marginTop: '3px' }}>{subtitle}</div>}
             </div>
           </div>
           <button

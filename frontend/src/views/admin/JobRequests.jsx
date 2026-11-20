@@ -840,7 +840,7 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
             <span style={{ fontSize: '12px', color: '#64748b' }}>
               ISAT U Dumangas PDAS Central Operations
             </span>
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -913,12 +913,15 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
               </div>
             </div>
 
-            <div style={{
-              display: modalTab === 'split' ? 'grid' : 'block',
-              gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
-              gap: '20px',
-              alignItems: 'start'
-            }}>
+            <div
+              className={modalTab === 'split' ? 'decision-grid' : undefined}
+              style={{
+                display: modalTab === 'split' ? 'grid' : 'block',
+                gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
+                gap: '20px',
+                alignItems: 'start'
+              }}
+            >
               {/* Decision panel column */}
               {(modalTab === 'decision' || modalTab === 'split') && (
                 <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, maxWidth: modalTab === 'decision' ? '820px' : undefined, margin: modalTab === 'decision' ? '0 auto' : undefined }}>
@@ -937,12 +940,12 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
                   </div>
                   {/* Header info */}
                   <div style={{ padding: '14px 18px', background: 'var(--bg-sunken)', borderRadius: '12px', marginBottom: '18px', border: '1px solid #e2e8f0' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '6px' }}>
-                      <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a' }}>{selectedReq.title}</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+                      <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', minWidth: 0 }}>{selectedReq.title}</div>
                       <UrgencyBadge urgency={selectedReq.urgency} />
                     </div>
                     <div style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>{selectedReq.description}</div>
-                    <div style={{ marginTop: '8px', display: 'flex', gap: '14px', fontSize: '12px', color: '#64748b' }}>
+                    <div style={{ marginTop: '8px', display: 'flex', flexWrap: 'wrap', gap: '8px 14px', fontSize: '12px', color: '#64748b' }}>
                       <span><strong>Location:</strong> {selectedReq.location}</span>
                       <span><strong>Requester:</strong> {selectedReq.requestedBy} ({selectedReq.department})</span>
                     </div>
@@ -1111,7 +1114,7 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
                               <div style={{ fontSize: '11.5px', fontWeight: '700', color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                                 Technician Duty Status &amp; Active Load
                               </div>
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '8px' }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(210px, 100%), 1fr))', gap: '8px' }}>
                                 {technicians.map(t => {
                                   const name = t.name || `${t.firstName || ''} ${t.lastName || ''}`.trim();
                                   const spec = t.specialization || t.title || 'General Maintenance';
@@ -1278,7 +1281,7 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
                       {selectedReq.controlNo || selectedReq.ticket_no || selectedReq.id} • {selectedReq.status}
                     </span>
                   </div>
-                  <div style={{ maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden', padding: '20px', background: 'var(--bg-sunken)' }}>
+                  <div className="jr-preview-sheet-wrap" style={{ overflowX: 'auto', padding: '20px', background: 'var(--bg-sunken)' }}>
                     <JobRequestPrintSheet
                       req={{
                         ...selectedReq,
@@ -1305,7 +1308,7 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
         title="Official PDAS Job Request Form (QF-PDAS-DC-01)"
         maxWidth="800px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontSize: '12px', color: '#64748b' }}>
               {selectedReq?.controlNo || 'PENDING, issued when the work order is assigned'}
             </span>
@@ -1329,7 +1332,9 @@ export const JobRequests = ({ initialStatusTab = 'all' }) => {
         }
       >
         {selectedReq && (
-          <JobRequestPrintSheet req={selectedReq} />
+          <div className="jr-preview-sheet-wrap">
+            <JobRequestPrintSheet req={selectedReq} />
+          </div>
         )}
       </Modal>
       {selectedReq && (

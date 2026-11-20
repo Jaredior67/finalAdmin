@@ -22,6 +22,11 @@ export class ErrorBoundary extends React.Component {
   render() {
     if (!this.state.hasError) return this.props.children;
     const isDev = typeof import.meta !== 'undefined' && import.meta.env?.DEV;
+    const errText = String(this.state.error?.message || this.state.error || '');
+    const isDynamicImportError =
+      /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Outdated Optimize Dep/i.test(
+        errText
+      );
     return (
       <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '32px 16px' }}>
         <div style={{ maxWidth: '520px', width: '100%', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '32px', textAlign: 'center', boxShadow: 'var(--shadow-card)' }}>
@@ -34,7 +39,7 @@ export class ErrorBoundary extends React.Component {
           </p>
           {isDev && this.state.error && (
             <pre style={{ textAlign: 'left', fontSize: '11px', color: '#dc2626', background: '#fef2f2', borderRadius: '6px', padding: '10px', overflowX: 'auto', marginBottom: '16px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-              {String(this.state.error?.message || this.state.error)}
+              {errText}
             </pre>
           )}
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
@@ -48,7 +53,13 @@ export class ErrorBoundary extends React.Component {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => this.setState({ hasError: false, error: null })}
+              onClick={() => {
+                if (isDynamicImportError) {
+                  window.location.reload();
+                } else {
+                  this.setState({ hasError: false, error: null });
+                }
+              }}
             >
               Try Again
             </button>

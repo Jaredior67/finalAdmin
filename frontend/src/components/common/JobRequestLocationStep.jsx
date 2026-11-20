@@ -115,18 +115,18 @@ export const JobRequestLocationStep = ({
             justifyContent: 'space-between',
             flexWrap: 'wrap',
             gap: '8px',
-            marginBottom: '14px'
+            marginBottom: '12px'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a' }}>
-              1 Location
-            </span>
+          <div className="jr-step-heading" style={{ marginBottom: 0 }}>
+            <span className="jr-step-num">1</span>
+            <span>Location</span>
           </div>
 
           {/* Scan Room QR button — embedded inside the form */}
           <button
             type="button"
+            className="jr-scan-qr-btn"
             onClick={() => setIsScannerOpen(true)}
             disabled={disabled}
             title="Scan the room's QR tag to auto-fill location"
@@ -134,7 +134,8 @@ export const JobRequestLocationStep = ({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
-              padding: '6px 14px',
+              padding: '6px 12px',
+              minHeight: '36px',
               borderRadius: '8px',
               background: '#ffffff',
               color: '#0f172a',
@@ -145,6 +146,7 @@ export const JobRequestLocationStep = ({
               opacity: disabled ? 0.6 : 1,
               transition: 'all 0.15s',
               whiteSpace: 'nowrap',
+              flexShrink: 0,
               boxShadow: '0 1px 2px rgba(0,0,0,0.03)'
             }}
             onMouseEnter={(e) => {
@@ -168,12 +170,14 @@ export const JobRequestLocationStep = ({
           <div
             role="status"
             aria-live="polite"
+            className="jr-qr-badge"
             style={{
               display: 'flex',
-              alignItems: 'center',
+              alignItems: 'flex-start',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
               gap: '8px',
-              padding: '10px 14px',
+              padding: '10px 12px',
               marginBottom: '12px',
               borderRadius: '10px',
               background: '#f0fdf4',
@@ -183,13 +187,13 @@ export const JobRequestLocationStep = ({
               color: '#15803d'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-              <ScanLine size={16} style={{ flexShrink: 0, color: '#16a34a' }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0, flex: '1 1 200px' }}>
+              <ScanLine size={16} style={{ flexShrink: 0, color: '#16a34a', marginTop: '2px' }} />
+              <span style={{ overflowWrap: 'anywhere', lineHeight: 1.4 }}>
                 Scanned via QR: {joinLocation(qrBadge.building, qrBadge.floor, qrBadge.room) || qrBadge.qrCodeRef}
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0, marginLeft: 'auto' }}>
               <button
                 type="button"
                 onClick={() => setIsScannerOpen(true)}
@@ -197,7 +201,7 @@ export const JobRequestLocationStep = ({
                 style={{
                   fontSize: '12px', fontWeight: '700', color: '#2563eb',
                   background: 'none', border: 'none', cursor: 'pointer',
-                  padding: '2px 6px', borderRadius: '6px',
+                  padding: '4px 6px', borderRadius: '6px',
                   textDecoration: 'underline', lineHeight: 1
                 }}
               >
@@ -210,24 +214,25 @@ export const JobRequestLocationStep = ({
                 style={{
                   display: 'flex', alignItems: 'center',
                   background: 'none', border: 'none', cursor: 'pointer',
-                  color: '#6b7280', padding: '2px'
+                  color: '#6b7280', padding: '4px'
                 }}
                 aria-label="Dismiss QR badge"
               >
-                <X size={13} />
+                <X size={14} />
               </button>
             </div>
           </div>
         )}
 
-        <div style={{ display: 'grid', gap: '14px', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gap: '12px', alignItems: 'start', minWidth: 0 }}>
           <div className="jr-location-selects">
-            <FormField label="Building" required htmlFor="jr-bldg" style={{ marginBottom: 0 }}>
+            <FormField label="Building" required htmlFor="jr-bldg" style={{ marginBottom: 0, minWidth: 0 }}>
               <SelectInput
                 id="jr-bldg"
                 disabled={disabled}
                 value={value.building || ''}
                 onChange={(e) => patchAndClearBadge({ building: e.target.value, floor: '', room: '', location: e.target.value })}
+                style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}
               >
                 <option value="">Select building…</option>
                 {allBuildings.map((b) => (
@@ -238,12 +243,13 @@ export const JobRequestLocationStep = ({
               </SelectInput>
             </FormField>
 
-            <FormField label="Floor" required htmlFor="jr-floor" style={{ marginBottom: 0 }}>
+            <FormField label="Floor" required htmlFor="jr-floor" style={{ marginBottom: 0, minWidth: 0 }}>
               <SelectInput
                 id="jr-floor"
                 disabled={disabled || !value.building}
                 value={value.floor || ''}
                 onChange={(e) => patchAndClearBadge({ ...value, floor: e.target.value, room: '', location: joinLocation(value.building, e.target.value, '') })}
+                style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}
               >
                 <option value="">{value.building ? 'Select floor…' : 'Pick a building first'}</option>
                 {floors.map((f) => (
@@ -254,12 +260,13 @@ export const JobRequestLocationStep = ({
               </SelectInput>
             </FormField>
 
-            <FormField label="Room / Area" required htmlFor="jr-room" style={{ marginBottom: 0 }}>
+            <FormField label="Room / Area" required htmlFor="jr-room" style={{ marginBottom: 0, minWidth: 0 }}>
               <SelectInput
                 id="jr-room"
                 disabled={disabled || !value.floor}
                 value={value.room || ''}
                 onChange={(e) => patchAndClearBadge({ ...value, room: e.target.value, location: joinLocation(value.building, value.floor, e.target.value) })}
+                style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}
               >
                 <option value="">{value.floor ? 'Select room…' : 'Pick a floor first'}</option>
                 {rooms.map((r) => (
@@ -277,7 +284,7 @@ export const JobRequestLocationStep = ({
             htmlFor="jr-location"
             error={error}
             hint="Used exactly as it appears on the official form."
-            style={{ marginBottom: 0 }}
+            style={{ marginBottom: 0, minWidth: 0 }}
           >
             <TextInput
               id="jr-location"
@@ -285,6 +292,7 @@ export const JobRequestLocationStep = ({
               value={value.location || ''}
               onChange={(e) => { clearQrBadge(); onChange({ ...value, location: e.target.value }); }}
               placeholder="e.g. CEA Building — 3rd Floor — Room 302"
+              style={{ minWidth: 0, width: '100%', maxWidth: '100%' }}
             />
           </FormField>
 

@@ -1424,12 +1424,15 @@ export const CampusAdminDashboard = () => {
               </div>
             </div>
 
-            <div style={{
-              display: modalTab === 'split' ? 'grid' : 'block',
-              gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
-              gap: '20px',
-              alignItems: 'start'
-            }}>
+            <div
+              className={modalTab === 'split' ? 'decision-grid' : undefined}
+              style={{
+                display: modalTab === 'split' ? 'grid' : 'block',
+                gridTemplateColumns: modalTab === 'split' ? '380px 1fr' : undefined,
+                gap: '20px',
+                alignItems: 'start'
+              }}
+            >
               {/* Decision Column */}
               {(modalTab === 'decision' || modalTab === 'split') && (
                 <div style={{
@@ -1441,7 +1444,7 @@ export const CampusAdminDashboard = () => {
                   margin: modalTab === 'decision' ? '0 auto' : undefined
                 }}>
                   {/* Top: ticket summary strip — key facts at a glance */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                     <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
                       <div style={{ fontSize: '10.5px', fontWeight: '800', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Requester</div>
                       <div style={{ fontSize: '14px', fontWeight: '700', color: '#0f172a', marginTop: '3px' }}>{selectedReq.requestedBy || '—'}</div>
@@ -1591,7 +1594,7 @@ export const CampusAdminDashboard = () => {
                       {selectedReq.controlNo || selectedReq.id} • {decisionStatus}
                     </span>
                   </div>
-                  <div style={{ maxHeight: '72vh', overflowY: 'auto', overflowX: 'hidden', padding: '20px', background: 'var(--bg-sunken)' }}>
+                  <div className="jr-preview-sheet-wrap" style={{ overflowX: 'auto', padding: '20px', background: 'var(--bg-sunken)' }}>
                     <JobRequestPrintSheet req={{ ...selectedReq, finalAction: { status: decisionStatus, remarks: decisionRemarks } }} />
                   </div>
                 </div>
@@ -1605,12 +1608,16 @@ export const CampusAdminDashboard = () => {
 
       <Modal isOpen={isPrintOpen} onClose={() => setIsPrintOpen(false)} title="Print Preview — QF-PDAS-DC-01" maxWidth="800px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', width: '100%' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', width: '100%', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsPrintOpen(false)}>Close</button>
             <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}><Printer size={14} /> Print / Save PDF</button>
           </div>
         }>
-        {selectedReq && <JobRequestPrintSheet req={selectedReq} />}
+        {selectedReq && (
+          <div className="jr-preview-sheet-wrap">
+            <JobRequestPrintSheet req={selectedReq} />
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

@@ -1239,33 +1239,47 @@ export const DataProvider = ({ children }) => {
      and every `job_requests.location_id` resolved to NULL. Pull it in once and
      merge: a database row replaces the local entry carrying the same tag. */
   useEffect(() => {
+    if (!currentUser?.id) return undefined;
     let live = true;
     apiGetCampusLocations()
       .then((rows) => {
         if (!live || !Array.isArray(rows) || rows.length === 0) return;
+        const locKey = (b, f, r) =>
+          [b, f, r].map((s) => String(s || '').trim().toLowerCase()).join('|');
+        const tagKey = (t) => String(t || '').trim().toLowerCase();
+
         setCampusLocations((prev) => {
-          const merged = new Map();
-          const keyOf = (building, floor, room, tag) => tag || [building, floor, room].join('|');
-          prev.forEach((loc) => {
-            merged.set(keyOf(loc.building, loc.floor, loc.room, loc.qrCodeRef), loc);
-          });
+          const merged = [...prev];
           rows.forEach((row) => {
-            merged.set(keyOf(row.building, row.floor, row.room, row.qr_code), {
-              id: row.id,
-              building: row.building || '',
-              bldgShort: (row.building || '').split(' ')[0] || 'BLDG',
-              floor: row.floor || '',
-              room: row.room || '',
-              qrCodeRef: row.qr_code || '',
-              description: row.description || ''
+            const rTag = tagKey(row.qr_code);
+            const rLoc = locKey(row.building, row.floor, row.room);
+            const idx = merged.findIndex((existing) => {
+              const eTag = tagKey(existing.qrCodeRef);
+              const eLoc = locKey(existing.building, existing.floor, existing.room);
+              return (rTag && eTag && eTag === rTag) || (rLoc !== '||' && eLoc === rLoc);
             });
+            const existing = idx >= 0 ? merged[idx] : null;
+            const nextItem = {
+              id: row.id,
+              building: row.building || existing?.building || '',
+              bldgShort: existing?.bldgShort || (row.building || '').split(' ')[0] || 'BLDG',
+              floor: row.floor || existing?.floor || '',
+              room: row.room || existing?.room || '',
+              qrCodeRef: row.qr_code || existing?.qrCodeRef || '',
+              description: row.description || existing?.description || ''
+            };
+            if (idx >= 0) {
+              merged[idx] = nextItem;
+            } else {
+              merged.push(nextItem);
+            }
           });
-          return Array.from(merged.values());
+          return merged;
         });
       })
       .catch(() => { /* offline — the local list stands on its own */ });
     return () => { live = false; };
-  }, []);
+  }, [currentUser?.id]);
 
   // Persist the local-only rows. Database rows are read back on the next load.
   useEffect(() => {

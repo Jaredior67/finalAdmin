@@ -1095,7 +1095,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
             <button
               type="button"
               className="btn btn-secondary"
@@ -1265,7 +1265,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               />
             </div>
 
-            <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            <div className="form-actions-bar" style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setIsScheduleModalOpen(false)}>
                 Cancel
               </button>

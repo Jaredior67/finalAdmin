@@ -14,6 +14,8 @@ const mocks = path.resolve(here, '__mocks__');
 
 const server = await createServer({
   configFile: path.resolve(here, '..', 'vite.config.js'),
+  cacheDir: path.resolve(here, '..', 'node_modules', '.vite-smoke'),
+  optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true },
   appType: 'custom',
   logLevel: 'error',

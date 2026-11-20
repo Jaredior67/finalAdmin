@@ -77,7 +77,7 @@ export const SuperAdminDashboard = ({ onNavigate }) => {
 
   // QR tagged locations count
   const qrTaggedCount = useMemo(() => {
-    return campusLocations.filter(loc => Boolean(loc.qr_code || loc.qrCode)).length;
+    return campusLocations.filter(loc => Boolean(loc.qrCodeRef || loc.qr_code || loc.qrCode)).length;
   }, [campusLocations]);
 
   const recentPending = useMemo(() => {

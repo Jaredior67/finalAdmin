@@ -593,7 +593,11 @@ export const OfficialDocuments = () => {
           </div>
         }
       >
-        {selectedDocReq && <JobRequestPrintSheet req={selectedDocReq} />}
+        {selectedDocReq && (
+          <div className="jr-preview-sheet-wrap">
+            <JobRequestPrintSheet req={selectedDocReq} />
+          </div>
+        )}
       </Modal>
 
       {canPrint && selectedDocReq && (
@@ -623,10 +627,12 @@ export const OfficialDocuments = () => {
         }
       >
         {selectedCsmRecord && (
-          <ClientSatisfactionPrintSheet
-            evaluation={selectedCsmRecord.eval}
-            request={selectedCsmRecord.req}
-          />
+          <div className="jr-preview-sheet-wrap">
+            <ClientSatisfactionPrintSheet
+              evaluation={selectedCsmRecord.eval}
+              request={selectedCsmRecord.req}
+            />
+          </div>
         )}
       </Modal>
 
@@ -696,7 +702,7 @@ export const OfficialDocuments = () => {
           </p>
 
           {/* Form Selection Tabs */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+          <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             <button
               type="button"
               onClick={() => setSelectedFormToManage('job-request')}
@@ -753,7 +759,7 @@ export const OfficialDocuments = () => {
           {/* Editor for Form 1: Job Request Form (QF-PDAS-DC-01) */}
           {selectedFormToManage === 'job-request' && jobFormDraft && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
                 <div>
                   <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Document Code</label>
                   <input
@@ -838,7 +844,7 @@ export const OfficialDocuments = () => {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div>
                   <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>PDAS Head Signatory Title</label>
                   <input
@@ -869,7 +875,7 @@ export const OfficialDocuments = () => {
                 />
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
+              <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -893,7 +899,7 @@ export const OfficialDocuments = () => {
           {/* Editor for Form 2: Client Satisfaction Measurement (QF-HRM-15) */}
           {selectedFormToManage === 'csm' && csmFormDraft && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
                 <div>
                   <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Document Code</label>
                   <input
@@ -987,7 +993,7 @@ export const OfficialDocuments = () => {
                     ['sqd7', 'SQD7 (Courtesy & Helpful Staff)'],
                     ['sqd8', 'SQD8 (Outcome / Resolution)']
                   ].map(([k, label]) => (
-                    <div key={k} style={{ display: 'grid', gridTemplateColumns: '170px 1fr', gap: '8px', alignItems: 'center' }}>
+                    <div key={k} className="form-grid-label-input" style={{ display: 'grid', gridTemplateColumns: '170px 1fr', gap: '8px', alignItems: 'center' }}>
                       <span style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>{label}:</span>
                       <input
                         type="text"
@@ -1000,7 +1006,7 @@ export const OfficialDocuments = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
+              <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"

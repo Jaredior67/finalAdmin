@@ -754,7 +754,7 @@ export const ArchivedRequests = () => {
                   Read-only — Archived Record
                 </span>
               </div>
-              <div style={{ maxHeight: '60vh', overflowY: 'auto', padding: '20px', background: 'var(--bg-sunken)' }}>
+              <div style={{ padding: '20px', background: 'var(--bg-sunken)' }}>
                 <JobRequestPrintSheet req={viewingReq} />
               </div>
             </div>

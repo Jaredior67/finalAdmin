@@ -4,6 +4,7 @@ import isatuLogo from '../../assets/isatu-logo.png';
 import { SCOPE_SECTIONS } from '../../utils/jobRequestIntake';
 import { PDAS_HEAD_NAME, CAMPUS_ADMIN_NAME, PDAS_HEAD_TITLE, APPROVER_TITLE, approvalStamp, formatGovTimestamp, formatDateMDY } from '../../utils/approvalSignatures';
 import { useData } from '../../context/DataContext';
+import { RealQrCode } from './RealQrCode';
 
 // Official Print-safe QF-PDAS-DC-01 sheet.
 // Matches the official university document standard (ISAT U Dumangas Campus).
@@ -11,6 +12,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
   const { formTemplateConfig } = useData() || {};
   const tpl = customConfig || formTemplateConfig || {};
   const tracking = req?.controlNo || req?.ticket_no || req?.id || 'PENDING, issued when the work order is assigned';
+  const trackingQrCode = req?.officialTrackingNo || req?.controlNo || req?.ticket_no || req?.id || 'JR-PENDING';
 
 
 
@@ -402,6 +404,23 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
           {tpl.copyDistribution || 'Copy distribution: 1 – PDAS, 1 – GSM, 1 – Client'}
         </div>
       </div>
+
+      {/* 7. Hardcopy Verification QR Strip */}
+      {tpl.showVerificationQr !== false && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', border: '1px solid #000', padding: '5px 8px' }}>
+          <RealQrCode
+            value={`FIXIT-REQ:${trackingQrCode}`}
+            size={56}
+            margin={1}
+            level="M"
+            title={`Verification QR for ${trackingQrCode}`}
+          />
+          <div style={{ fontSize: '10px', lineHeight: 1.5 }}>
+            <div><strong>Verify this form:</strong> {tpl.verificationText || `scan to check tracking ${tracking} against the PDAS record.`}</div>
+            <div>{tpl.documentCode || 'QF-PDAS-DC-01'} • {tpl.campusName || 'ISAT U Dumangas Campus'}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

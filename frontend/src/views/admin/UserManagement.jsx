@@ -434,19 +434,19 @@ export const UserManagement = ({ onNavigate, initialRegisterOpen = false }) => {
             <p className="page-subtitle" style={{ margin: '4px 0 0' }}>Manage options available in registration forms</p>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', padding: '0 20px 20px' }}>
+        <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', padding: '0 20px 20px' }}>
           <form onSubmit={handleAddOffice}>
             <label className="form-label">Add Office</label>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input className="form-input" value={newOffice ?? ''} onChange={event => setNewOffice(event.target.value)} placeholder="e.g. Office of the Registrar" required />
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input className="form-input" value={newOffice ?? ''} onChange={event => setNewOffice(event.target.value)} placeholder="e.g. Office of the Registrar" required style={{ flex: '1 1 160px', minWidth: 0 }} />
               <button type="submit" className="btn btn-primary"><Plus size={15} /> Add</button>
             </div>
             <div style={{ fontSize: '12px', color: '#64748b', marginTop: '8px' }}>{offices.length} offices available</div>
           </form>
           <form onSubmit={handleAddDepartment}>
             <label className="form-label">Add Department / Program</label>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input className="form-input" value={newDepartment ?? ''} onChange={event => setNewDepartment(event.target.value)} placeholder="e.g. BS Architecture" required />
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input className="form-input" value={newDepartment ?? ''} onChange={event => setNewDepartment(event.target.value)} placeholder="e.g. BS Architecture" required style={{ flex: '1 1 160px', minWidth: 0 }} />
               <button type="submit" className="btn btn-primary"><Plus size={15} /> Add</button>
             </div>
             <div style={{ fontSize: '12px', color: '#64748b', marginTop: '8px' }}>{departments.length} departments/programs available</div>
@@ -1161,6 +1161,7 @@ export const UserManagement = ({ onNavigate, initialRegisterOpen = false }) => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
               gap: '12px'
             }}>
               <div>
@@ -1236,7 +1237,7 @@ export const UserManagement = ({ onNavigate, initialRegisterOpen = false }) => {
             </p>
           </div>
 
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+          <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
             <button
               type="button"
               className="btn btn-secondary"

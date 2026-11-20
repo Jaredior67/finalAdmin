@@ -106,6 +106,7 @@ export const LoginModal = () => {
                     flexDirection: 'column',
                     alignItems: 'center',
                     gap: '4px',
+                    minWidth: 0,
                     fontWeight: email === p.email ? '700' : '600',
                     color: email === p.email ? '#001f9c' : '#334155'
                   }}
@@ -183,7 +184,7 @@ export const LoginModal = () => {
             </div>
           </div>
 
-          <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
+          <div className="form-actions-bar" style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
             <button
               type="button"
               className="btn btn-secondary"

@@ -9,7 +9,8 @@ import { useData } from '../context/DataContext';
 import { Modal } from '../components/common/Modal';
 import { PrintPortal } from '../components/common/PrintPortal';
 import { QrLabelPrintSheet } from '../components/common/QrLabelPrintSheet';
-import { RealQrCode, generateQrPngDataUrl } from '../components/common/RealQrCode';
+import { RealQrCode } from '../components/common/RealQrCode';
+import { generateQrPngDataUrl } from '../utils/qrCodeGenerator';
 import { getSystemQrUrl } from '../utils/qrLocationResolver';
 import { printDocument } from '../utils/print';
 
@@ -291,7 +292,6 @@ export const PrintLabels = () => {
   // Zoom & Print Preview Modal State
   const [zoomedLoc, setZoomedLoc] = useState(null);
   const [zoomLevel, setZoomLevel] = useState(1);
-  const [highResQr, setHighResQr] = useState(null);
   const [singlePrintLoc, setSinglePrintLoc] = useState(null);
   const [batchPrintLocs, setBatchPrintLocs] = useState([]);
 
@@ -306,87 +306,48 @@ export const PrintLabels = () => {
     return () => window.removeEventListener('afterprint', clear);
   }, []);
 
-  useEffect(() => {
-    if (!zoomedLoc) {
-      setHighResQr(null);
-      setZoomLevel(1);
-      return;
-    }
-    const qrUrl = getSystemQrUrl(zoomedLoc.qrCodeRef);
-    let live = true;
-    import('qrcode')
-      .then((m) => (m.default || m).toDataURL(qrUrl, {
-        width: 600,
-        margin: 2,
-        errorCorrectionLevel: 'H'
-      }))
-      .then((url) => { if (live) setHighResQr(url); })
-      .catch(() => { if (live) setHighResQr(qrImages[zoomedLoc.qrCodeRef] || null); });
-    return () => { live = false; };
-  }, [zoomedLoc, qrImages]);
-
   const handleOpenZoom = (loc) => {
+    setZoomLevel(1);
     setZoomedLoc(loc);
   };
 
-  /* Make sure every label about to be printed already has its QR image.
-     Without this a fast "Print" click after page load printed tags with the
-     "QR generating…" placeholder instead of a scannable code. */
-  const ensureQrImages = async (locs) => {
-    const missing = (locs || []).filter((loc) => loc?.qrCodeRef && !qrImages[loc.qrCodeRef]);
-    if (missing.length === 0) return;
-    try {
-      const m = await import('qrcode');
-      const toDataURL = (m.default || m).toDataURL;
-      const pairs = await Promise.all(
-        missing.map(async (loc) => {
-          try {
-            const url = await toDataURL(getSystemQrUrl(loc.qrCodeRef), {
-              width: 480,
-              margin: 1,
-              errorCorrectionLevel: 'M'
-            });
-            return [loc.qrCodeRef, url];
-          } catch {
-            return [loc.qrCodeRef, null];
-          }
-        })
-      );
-      setQrImages((prev) => ({ ...prev, ...Object.fromEntries(pairs) }));
-    } catch {
-      /* qrcode module unavailable — the label prints with a placeholder */
-    }
-  };
-
-  const handlePrintSingle = async (loc) => {
+  const handlePrintSingle = (loc) => {
     if (!loc) return;
     setZoomedLoc(null);
-    await ensureQrImages([loc]);
     setBatchPrintLocs([]);
     setSinglePrintLoc(loc);
     printDocument();
   };
 
-  const handlePrintBatch = async () => {
+  const handlePrintBatch = () => {
     const jobs = selectedTags.size > 0
       ? allLocations.filter((loc) => selectedTags.has(loc.qrCodeRef))
       : filteredLocations;
     if (jobs.length === 0) return;
-    await ensureQrImages(jobs);
     setSinglePrintLoc(null);
     setBatchPrintLocs(jobs);
     printDocument();
   };
 
-  const handleDownloadQr = (loc) => {
-    const dataUrl = highResQr || qrImages[loc?.qrCodeRef];
-    if (!dataUrl) return;
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `QR-${(loc.qrCodeRef || loc.room || 'facility').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  const handleDownloadQr = async (loc) => {
+    const payload = getSystemQrUrl(loc?.qrCodeRef);
+    if (!payload) return;
+    try {
+      const dataUrl = await generateQrPngDataUrl(payload, {
+        width: 600,
+        margin: 2,
+        errorCorrectionLevel: 'H'
+      });
+      if (!dataUrl) return;
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `QR-${(loc.qrCodeRef || loc.room || 'facility').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      /* PNG generation failed */
+    }
   };
 
   return (
@@ -739,14 +700,16 @@ export const PrintLabels = () => {
                         style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
                       >
                         <div style={{ background: '#ffffff', padding: '4px', borderRadius: '6px', border: '1px solid #dbeafe', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          {qrImages[loc.qrCodeRef] ? (
-                            <img
-                              src={qrImages[loc.qrCodeRef]}
-                              alt={`QR tag for ${loc.room}`}
-                              style={{ width: 34, height: 34, display: 'block' }}
+                          {loc.qrCodeRef ? (
+                            <RealQrCode
+                              value={getSystemQrUrl(loc.qrCodeRef)}
+                              size={34}
+                              margin={1}
+                              level="M"
+                              title={`QR tag for ${loc.room}`}
                             />
                           ) : (
-                            <QrCode size={22} color="#001f9c" />
+                            <span style={{ fontSize: '9px', fontWeight: '700', color: '#64748b', padding: '4px' }}>NO TAG</span>
                           )}
                           <ZoomIn size={12} color="#001f9c" />
                         </div>
@@ -896,19 +859,18 @@ export const PrintLabels = () => {
                       title="Click to view & zoom QR code"
                       style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center' }}
                     >
-                      {qrImages[loc.qrCodeRef] ? (
-                        <img
-                          src={qrImages[loc.qrCodeRef]}
-                          alt={`QR tag for ${loc.room}`}
-                          style={{
-                            width: labelFormat === 'sheet' ? 52 : 64,
-                            height: labelFormat === 'sheet' ? 52 : 64,
-                            display: 'block',
-                            imageRendering: 'pixelated'
-                          }}
+                      {loc.qrCodeRef ? (
+                        <RealQrCode
+                          value={getSystemQrUrl(loc.qrCodeRef)}
+                          size={labelFormat === 'sheet' ? 52 : 64}
+                          margin={1}
+                          level="M"
+                          title={`QR tag for ${loc.room}`}
                         />
                       ) : (
-                        <QrCode size={labelFormat === 'sheet' ? 52 : 64} color="#001f9c" />
+                        <span style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', padding: '12px 6px' }}>
+                          NO TAG
+                        </span>
                       )}
                       <span style={{ fontSize: '8.5px', fontWeight: '800', color: '#001f9c', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '2px' }}>
                         <ZoomIn size={9} /> VIEW
@@ -1019,7 +981,7 @@ export const PrintLabels = () => {
             )}
 
             {/* Building Name & Short Code */}
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
               <div>
                 <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
                   Building Full Name *
@@ -1079,7 +1041,7 @@ export const PrintLabels = () => {
             </div>
 
             {/* Floor Level */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
               <div>
                 <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
                   Floor Level *
@@ -1151,44 +1113,84 @@ export const PrintLabels = () => {
             </div>
 
             {/* Live Visual Label Preview Box */}
-            <div style={{
-              background: 'var(--bg-sunken)',
-              border: '1.5px dashed #cbd5e1',
-              borderRadius: '10px',
-              padding: '14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '14px'
-            }}>
-              <div style={{
-                background: '#ffffff',
-                border: '1px solid #e2e8f0',
-                borderRadius: '8px',
-                padding: '8px',
-                textAlign: 'center'
-              }}>
-                {previewQr ? (
-                  <img src={previewQr} alt="QR tag preview" style={{ width: 48, height: 48, display: 'block', imageRendering: 'pixelated' }} />
-                ) : (
-                  <QrCode size={48} color="#001f9c" />
-                )}
-                <div style={{ fontSize: '8px', fontWeight: '800', color: '#64748b', marginTop: '2px' }}>PREVIEW</div>
-              </div>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a' }}>
-                  {formData.room || 'Room / Laboratory Name'}
+            {(() => {
+              const effectivePreviewTag = (formData.qrCodeRef || '').trim() || (
+                formData.room.trim() || formData.building.trim()
+                  ? buildSuggestedQrTag(
+                      formData.building,
+                      formData.bldgShort,
+                      formData.floor,
+                      formData.room,
+                      allLocations,
+                      { deterministic: true }
+                    )
+                  : ''
+              );
+              return (
+                <div style={{
+                  background: 'var(--bg-sunken)',
+                  border: '1.5px dashed #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '14px'
+                }}>
+                  <div style={{
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '8px',
+                    padding: '8px',
+                    textAlign: 'center',
+                    minWidth: '74px'
+                  }}>
+                    {effectivePreviewTag ? (
+                      <RealQrCode
+                        value={getSystemQrUrl(effectivePreviewTag)}
+                        size={56}
+                        margin={1}
+                        level="M"
+                        title="QR tag preview"
+                        style={{ margin: '0 auto' }}
+                      />
+                    ) : (
+                      <div style={{
+                        width: 56,
+                        height: 56,
+                        border: '1px dashed #cbd5e1',
+                        borderRadius: '6px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '9px',
+                        fontWeight: '700',
+                        color: '#64748b',
+                        padding: '4px',
+                        margin: '0 auto'
+                      }}>
+                        Enter room
+                      </div>
+                    )}
+                    <div style={{ fontSize: '8px', fontWeight: '800', color: '#64748b', marginTop: '2px' }}>PREVIEW</div>
+                  </div>
+                  <div style={{ minWidth: 0, flex: '1 1 160px', overflowWrap: 'anywhere' }}>
+                    <div style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a' }}>
+                      {formData.room || 'Room / Laboratory Name'}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                      {formData.building || 'Building Name'} • {formData.floor}
+                    </div>
+                    <div style={{ fontSize: '11px', fontWeight: '700', color: '#001f9c', marginTop: '4px' }}>
+                      TAG: <code>{effectivePreviewTag || 'ISATU-AUTO-GEN'}</code>
+                    </div>
+                  </div>
                 </div>
-                <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                  {formData.building || 'Building Name'} • {formData.floor}
-                </div>
-                <div style={{ fontSize: '11px', fontWeight: '700', color: '#001f9c', marginTop: '4px' }}>
-                  TAG: <code>{formData.qrCodeRef || 'ISATU-AUTO-GEN'}</code>
-                </div>
-              </div>
-            </div>
+              );
+            })()}
 
             {/* Modal Actions */}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1253,15 +1255,17 @@ export const PrintLabels = () => {
                   transition: 'transform 0.18s ease'
                 }}
               >
-                {(highResQr || qrImages[zoomedLoc.qrCodeRef]) ? (
-                  <img
-                    src={highResQr || qrImages[zoomedLoc.qrCodeRef]}
-                    alt={`QR Code - ${zoomedLoc.room}`}
-                    style={{ width: 220, height: 220, display: 'block', imageRendering: 'pixelated' }}
+                {zoomedLoc.qrCodeRef ? (
+                  <RealQrCode
+                    value={getSystemQrUrl(zoomedLoc.qrCodeRef)}
+                    size={220}
+                    margin={2}
+                    level="H"
+                    title={`QR Code - ${zoomedLoc.room}`}
                   />
                 ) : (
-                  <div style={{ width: 220, height: 220, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-sunken)', borderRadius: '8px' }}>
-                    <QrCode size={80} color="#001f9c" />
+                  <div style={{ width: 220, height: 220, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-sunken)', borderRadius: '8px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                    No QR tag configured
                   </div>
                 )}
                 <div style={{ textAlign: 'center' }}>
@@ -1321,7 +1325,7 @@ export const PrintLabels = () => {
                 type="button"
                 className="btn btn-secondary"
                 onClick={() => handleDownloadQr(zoomedLoc)}
-                disabled={!highResQr && !qrImages[zoomedLoc.qrCodeRef]}
+                disabled={!zoomedLoc?.qrCodeRef}
                 style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' }}
               >
                 <Download size={15} /> Download PNG
@@ -1378,7 +1382,6 @@ export const PrintLabels = () => {
       <PrintPortal active={Boolean(singlePrintLoc) || batchPrintLocs.length > 0}>
         <QrLabelPrintSheet
           locations={singlePrintLoc ? [singlePrintLoc] : batchPrintLocs}
-          qrImages={qrImages}
         />
       </PrintPortal>
     </div>
