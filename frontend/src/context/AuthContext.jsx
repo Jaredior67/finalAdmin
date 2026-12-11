@@ -204,7 +204,6 @@ export const AuthProvider = ({ children }) => {
           'fixit_archive_section',
           `fixit_comm_state_${signingOutUserId || 'guest'}`,
           'fixit_pdas_messages_v4',
-          'fixit_pdas_evaluations_v3',
           'fixit_pdas_calendar_v3',
         ].forEach((k) => sessionStorage.removeItem(k));
       }

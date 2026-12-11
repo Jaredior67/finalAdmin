@@ -5,8 +5,7 @@
  * Validates:
  * 1. Full 4-Level Request Lifecycle from Faculty/Staff submission to Completion
  * 2. Automated In-App Notifications at every step (Requester & Admin confirmed at completion)
- * 3. Post-completion ISO/IEC 25010 evaluation submission
- * 4. ISO/IEC 25010 Quality Characteristics:
+ * 3. ISO/IEC 25010 Quality Characteristics:
  *    - Functional Suitability (all business rules, transitions, audit trail)
  *    - Performance Efficiency (API response times under threshold)
  *    - Usability (clear feedback, word limit compliance)
@@ -242,7 +241,7 @@ async function runTestSuite() {
       [facultyUser.id, `%${ticketNo}%`, `%${ticketNo}%`]
     );
     assert(
-      'Requester received in-app notification confirming request completed & prompting rating',
+      'Requester received in-app notification confirming request completed',
       requesterCompletedNotifs.length > 0 &&
       (requesterCompletedNotifs[0].title.toLowerCase().includes('complet') || requesterCompletedNotifs[0].message.toLowerCase().includes('complet'))
     );
@@ -259,36 +258,7 @@ async function runTestSuite() {
     );
 
     // --------------------------------------------------------------------------
-    // 10. Requester Submits ISO/IEC 25010 Post-Completion Evaluation
-    // --------------------------------------------------------------------------
-    console.log('\nStep 10: Requester Submits ISO/IEC 25010 Evaluation...');
-    const evalRes = await apiCall('/evaluations', 'POST', {
-      jobRequestId: requestId,
-      functionalSuitability: 5,
-      performanceEfficiency: 5,
-      usability: 5,
-      reliability: 5,
-      security: 5,
-      comments: 'Excellent repair response time, lighting is back to full brightness with zero flicker.'
-    }, facultyToken);
-    results.benchmarks.push({ action: 'Submit ISO 25010 Evaluation', durationMs: evalRes.duration });
-
-    assert('Evaluation accepted with HTTP 201/200', evalRes.ok, JSON.stringify(evalRes.data));
-
-    // Reliability & Data Integrity constraint check (One evaluation per user per request)
-    const duplicateEval = await apiCall('/evaluations', 'POST', {
-      jobRequestId: requestId,
-      functionalSuitability: 4,
-      performanceEfficiency: 4,
-      usability: 4,
-      reliability: 4,
-      security: 4,
-      comments: 'Duplicate attempt'
-    }, facultyToken);
-    assert('Duplicate evaluation prevented by DB constraint (HTTP 409 or 400)', !duplicateEval.ok && (duplicateEval.status === 409 || duplicateEval.status === 400));
-
-    // --------------------------------------------------------------------------
-    // 11. Security Testing (ISO/IEC 25010 Security Characteristic)
+    // 10. Security Testing (ISO/IEC 25010 Security Characteristic)
     // --------------------------------------------------------------------------
     console.log('\nStep 11: Security & IDOR Authorization Verification...');
     // Test A: Faculty tries to act on an admin endpoint (Role escalation attempt)

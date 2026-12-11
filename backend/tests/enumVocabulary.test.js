@@ -205,7 +205,6 @@ test('free-text columns that hold user prose are TEXT, not VARCHAR', () => {
    --------------------------------------------------------------------------- */
 
 const wordLimitSrc = read('backend', 'src', 'utils', 'wordLimit.js');
-const evaluationRoutes = read('backend', 'src', 'routes', 'evaluationRoutes.js');
 const preventiveRoutes = read('backend', 'src', 'routes', 'preventiveRoutes.js');
 const userRoutes = read('backend', 'src', 'routes', 'userRoutes.js');
 
@@ -226,17 +225,6 @@ test('a retried submission cannot file the same request twice', () => {
   assert.ok(
     /'idempotency_key'/.test(autoSetup),
     'the boot migration never adds the idempotency_key column'
-  );
-});
-
-test('one evaluation per person per request is enforced by a constraint', () => {
-  assert.ok(
-    /uq_eval_job_user/.test(autoSetup),
-    'the boot migration never adds the unique index on (job_request_id, evaluated_by)'
-  );
-  assert.ok(
-    /ER_DUP_ENTRY/.test(evaluationRoutes),
-    'evaluationRoutes does not handle a duplicate submission'
   );
 });
 

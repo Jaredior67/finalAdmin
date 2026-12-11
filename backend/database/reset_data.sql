@@ -33,9 +33,6 @@ TRUNCATE TABLE `audit_log`;
 -- Approval/status history
 TRUNCATE TABLE `job_request_status_history`;
 
--- Post-completion evaluations/ratings
-TRUNCATE TABLE `evaluations`;
-
 -- Attached documents (photos, reports)
 TRUNCATE TABLE `documents`;
 
@@ -67,7 +64,6 @@ SELECT
   (SELECT COUNT(*) FROM `message_replies`)                  AS message_replies,
   (SELECT COUNT(*) FROM `audit_log`)                        AS audit_log,
   (SELECT COUNT(*) FROM `job_request_status_history`)       AS status_history,
-  (SELECT COUNT(*) FROM `evaluations`)                      AS evaluations,
   (SELECT COUNT(*) FROM `preventive_maintenance_schedules`) AS pm_schedules,
   (SELECT COUNT(*) FROM `ticket_sequences`)                 AS ticket_seq,
   (SELECT COUNT(*) FROM `tracking_sequences`)               AS tracking_seq,

@@ -38,7 +38,6 @@ export async function collectSystemStatus(pool) {
     ['campus_locations', 'campusLocations'],
     ['job_requests', 'jobRequests'],
     ['preventive_maintenance_schedules', 'preventiveSchedules'],
-    ['evaluations', 'evaluations'],
     ['audit_log', 'auditLogs'],
   ];
 
@@ -83,7 +82,6 @@ export async function buildSafeBackupSnapshot(pool) {
     [campusLocations],
     [jobRequests],
     [preventiveSchedules],
-    [evaluations],
     [auditLogs],
   ] = await Promise.all([
     pool.query(`SELECT ${SAFE_USER_COLUMNS} FROM users ORDER BY id ASC`),
@@ -91,7 +89,6 @@ export async function buildSafeBackupSnapshot(pool) {
     pool.query('SELECT * FROM campus_locations ORDER BY id ASC'),
     pool.query('SELECT * FROM job_requests ORDER BY id ASC'),
     pool.query('SELECT * FROM preventive_maintenance_schedules ORDER BY id ASC'),
-    pool.query('SELECT * FROM evaluations ORDER BY id ASC'),
     pool.query('SELECT * FROM audit_log ORDER BY id DESC LIMIT 5000'),
   ]);
 
@@ -105,7 +102,6 @@ export async function buildSafeBackupSnapshot(pool) {
       campusLocations: campusLocations.length,
       jobRequests: jobRequests.length,
       preventiveSchedules: preventiveSchedules.length,
-      evaluations: evaluations.length,
       auditLogs: auditLogs.length,
     },
     data: {
@@ -114,7 +110,6 @@ export async function buildSafeBackupSnapshot(pool) {
       campusLocations,
       jobRequests,
       preventiveSchedules,
-      evaluations,
       auditLogs,
     },
   };

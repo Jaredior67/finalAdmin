@@ -85,7 +85,7 @@ FRONTEND_ORIGIN=http://localhost:5173
 
 ## Auto-Save Offline Feature
 
-Every form in the system (Job Request, Evaluation, Messages) automatically saves drafts to the browser's `localStorage`:
+Every form in the system (Job Request, Messages) automatically saves drafts to the browser's `localStorage`:
 
 - **Key format:** `fixit_draft_<formKey>` (e.g. `fixit_draft_faculty_req_1`)
 - **Works offline:** The `🔴 Offline Mode` banner appears when internet is lost — drafts are preserved

@@ -743,11 +743,6 @@ export const apiRestoreNotification = (id) => request(`/notifications/${id}/unar
 export const apiDeleteNotification = (id) => request(`/notifications/${id}`, { method: 'DELETE' });
 export const apiClearAllNotifications = () => request('/notifications', { method: 'DELETE' });
 
-
-// Evaluations API (live ISO/IEC 25010 results)
-export const apiGetEvaluations = async () => request('/evaluations');
-export const apiSubmitEvaluation = async (evalData) => request('/evaluations', { method: 'POST', body: JSON.stringify(evalData) });
-
 // 4-Party Approval Workflow API calls
 export const apiCreateJobRequest = async (requestData) => request('/job-requests', { method: 'POST', body: JSON.stringify(requestData) });
 export const apiReviseJobRequest = async (id, revisionData) => request(`/job-requests/${id}/revise`, { method: 'PUT', body: JSON.stringify(revisionData) });

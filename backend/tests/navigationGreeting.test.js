@@ -142,7 +142,6 @@ test('activityFeed filters unwanted backup/auth noise and formats workflow actio
   assert.equal(isOperationalActivity({ action: 'auth.password_reset_completed' }), false);
   assert.equal(isOperationalActivity({ action: 'request.draft' }), false);
   assert.equal(isOperationalActivity({ action: 'request.status.Completed' }), true);
-  assert.equal(isOperationalActivity({ action: 'csm_evaluation_submitted' }), true);
 
   const completed = formatRecentActivity({
     action: 'request.status.Completed',
@@ -158,14 +157,6 @@ test('activityFeed filters unwanted backup/auth noise and formats workflow actio
     ticket_no: 'JR-2026-0001'
   });
   assert.equal(verified.text, 'Verified valid on-site: JR-2026-0001');
-
-  const csm = formatRecentActivity({
-    action: 'csm_evaluation_submitted',
-    actor_name: 'Joan Japitana',
-    details: JSON.stringify({ csm_doc_code: 'QF-BSIT-01', official_tracking_no: 'TRK-2026-0001', rating: 5 })
-  });
-  assert.equal(csm.text, 'CSM feedback submitted: QF-BSIT-01 · TRK-2026-0001');
-  assert.doesNotMatch(csm.text, /\{|\}/);
 
   assert.equal(formatRelativeTime('2026-12-07 12:00:00', new Date('2026-12-07T12:15:00').getTime()), '15m ago');
 });

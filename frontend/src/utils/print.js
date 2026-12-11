@@ -1,6 +1,6 @@
 /**
- * Real-PDF printing engine shared by every page that prints an official form,
- * QR door label sheet, or evaluation form.
+ * Real-PDF printing engine shared by every page that prints an official form
+ * or QR door label sheet.
  *
  * Why real PDFs instead of raw `window.print()` on the web app:
  * - Browser web-page printing injects unwanted date/time, page title, and URL
@@ -121,11 +121,17 @@ export function waitForImages(root, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
 async function waitForPortal(timeoutMs = 1500) {
   if (typeof document === 'undefined') return null;
+  const pickActivePortal = () => {
+    const portals = Array.from(document.querySelectorAll(PRINT_PORTAL_SELECTOR)).filter(
+      (el) => el.children.length > 0
+    );
+    return portals.length > 0 ? portals[portals.length - 1] : null;
+  };
   const started = Date.now();
-  let portal = document.querySelector(PRINT_PORTAL_SELECTOR);
-  while ((!portal || portal.children.length === 0) && Date.now() - started < timeoutMs) {
+  let portal = pickActivePortal();
+  while (!portal && Date.now() - started < timeoutMs) {
     await new Promise((resolve) => setTimeout(resolve, 40));
-    portal = document.querySelector(PRINT_PORTAL_SELECTOR);
+    portal = pickActivePortal();
   }
   return portal;
 }
@@ -147,8 +153,6 @@ function inferDocumentMeta(element, explicitTitle, explicitFilename) {
   let docCode = 'PDAS-Form';
   if (element?.querySelector?.('.qr-label-sheet') || element?.classList?.contains?.('qr-label-sheet')) {
     docCode = 'ISATU-PDAS-QR-Labels';
-  } else if (element?.querySelector?.('.csm-print-document') || element?.classList?.contains?.('csm-print-document') || /QF-HRM-15/i.test(text)) {
-    docCode = 'QF-HRM-15';
   } else if (element?.querySelector?.('.qf-pdas-ta02-sheet') || element?.classList?.contains?.('qf-pdas-ta02-sheet') || /QF-PDAS-TA-02/i.test(text)) {
     docCode = 'QF-PDAS-TA-02';
   } else if (element?.querySelector?.('.jr-print-sheet') || element?.classList?.contains?.('jr-print-sheet') || /QF-PDAS-DC-01/i.test(text)) {
@@ -233,9 +237,9 @@ function prepareCleanClone(sourceEl) {
 
   // Ensure the root sheet has no outer page outline, drop shadow, transform, or extra margins.
   const sheetRoot =
-    clone.matches?.('.jr-print-sheet, .csm-print-document, .qf-pdas-ta02-sheet, .qr-label-sheet')
+    clone.matches?.('.jr-print-sheet, .qf-pdas-ta02-sheet, .qr-label-sheet')
       ? clone
-      : clone.querySelector?.('.jr-print-sheet, .csm-print-document, .qf-pdas-ta02-sheet, .qr-label-sheet') || clone;
+      : clone.querySelector?.('.jr-print-sheet, .qf-pdas-ta02-sheet, .qr-label-sheet') || clone;
 
   sheetRoot.style.width = '100%';
   sheetRoot.style.maxWidth = 'none';
@@ -529,7 +533,7 @@ export async function generatePdfBlobFromElement(sourceEl, options = {}) {
   const html2canvasMod = await import('html2canvas');
   const html2canvas = html2canvasMod.default || html2canvasMod;
 
-  // Standard official forms (QF-PDAS-DC-01, QF-HRM-15, QF-PDAS-TA-02, Canvas Editor)
+  // Standard official forms (QF-PDAS-DC-01, QF-PDAS-TA-02, Canvas Editor)
   const stage = document.createElement('div');
   stage.style.position = 'fixed';
   stage.style.left = '-10000px';
@@ -618,6 +622,48 @@ export async function generatePdfBlobFromElement(sourceEl, options = {}) {
   return { blob: pdf.output('blob'), title, filename };
 }
 
+function printPdfBlobViaIframe(blobUrl) {
+  return new Promise((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+
+    const cleanup = () => {
+      setTimeout(() => {
+        try {
+          iframe.remove();
+        } catch {
+          /* ignore */
+        }
+      }, 60 * 1000);
+    };
+
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      }
+      cleanup();
+      resolve(true);
+    };
+
+    iframe.onerror = () => {
+      cleanup();
+      resolve(false);
+    };
+
+    iframe.src = blobUrl;
+    document.body.appendChild(iframe);
+  });
+}
+
 /**
  * Generates a real PDF for the content mounted in <PrintPortal> and opens it in
  * a new browser tab (using Edge/Chrome's built-in PDF viewer so every native
@@ -657,7 +703,10 @@ export async function printDocument(optionsOrRoot = null) {
     if (preOpenedTab && !preOpenedTab.closed) {
       preOpenedTab.location.replace(blobUrl);
     } else {
-      window.print();
+      const printed = await printPdfBlobViaIframe(blobUrl);
+      if (!printed) {
+        window.print();
+      }
     }
 
     // Keep the blob URL alive long enough for viewing, zooming, printing, and saving.

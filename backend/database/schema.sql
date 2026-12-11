@@ -298,52 +298,6 @@ CREATE TABLE IF NOT EXISTS `job_request_status_history` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
--- evaluations (ISO/IEC 25010 Quality Characteristics)
--- Post-completion feedback on a job request.
--- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `evaluations` (
-  `id`                     INT AUTO_INCREMENT PRIMARY KEY,
-  `job_request_id`         INT NOT NULL,
-  `evaluated_by`           INT NOT NULL,
-  `rating`                 TINYINT NOT NULL DEFAULT 5,
-  `functional_suitability` TINYINT NOT NULL DEFAULT 5,
-  `usability`              TINYINT NOT NULL DEFAULT 5,
-  `reliability`            TINYINT NOT NULL DEFAULT 5,
-  `performance_efficiency` TINYINT NOT NULL DEFAULT 5,
-  `security`               TINYINT NOT NULL DEFAULT 5,
-  `comments`               TEXT DEFAULT NULL,
-  `consent`                TINYINT(1) DEFAULT 1,
-  `client_type`            VARCHAR(50) DEFAULT 'Government',
-  `region`                 VARCHAR(100) DEFAULT 'Region VI - Western Visayas',
-  `service_availed`        VARCHAR(255) DEFAULT NULL,
-  `cc1`                    VARCHAR(50) DEFAULT NULL,
-  `cc2`                    VARCHAR(50) DEFAULT NULL,
-  `cc3`                    VARCHAR(50) DEFAULT NULL,
-  `sqd0`                   TINYINT DEFAULT NULL,
-  `sqd1`                   TINYINT DEFAULT NULL,
-  `sqd2`                   TINYINT DEFAULT NULL,
-  `sqd3`                   TINYINT DEFAULT NULL,
-  `sqd4`                   TINYINT DEFAULT NULL,
-  `sqd5`                   TINYINT DEFAULT NULL,
-  `sqd6`                   TINYINT DEFAULT NULL,
-  `sqd7`                   TINYINT DEFAULT NULL,
-  `sqd8`                   TINYINT DEFAULT NULL,
-  `suggestions`            TEXT DEFAULT NULL,
-  `csm_data`               JSON DEFAULT NULL,
-  `csm_doc_code`           VARCHAR(40) DEFAULT NULL,
-  `created_at`             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT `fk_eval_job`  FOREIGN KEY (`job_request_id`) REFERENCES `job_requests`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_eval_user` FOREIGN KEY (`evaluated_by`)   REFERENCES `users`(`id`) ON DELETE CASCADE,
-  UNIQUE KEY `uq_eval_job_user` (`job_request_id`, `evaluated_by`),
-  UNIQUE KEY `uq_eval_csm_doc_code` (`csm_doc_code`),
-  CONSTRAINT `chk_eval_fs`  CHECK (`functional_suitability` BETWEEN 1 AND 5),
-  CONSTRAINT `chk_eval_us`  CHECK (`usability` BETWEEN 1 AND 5),
-  CONSTRAINT `chk_eval_rel` CHECK (`reliability` BETWEEN 1 AND 5),
-  CONSTRAINT `chk_eval_pe`  CHECK (`performance_efficiency` BETWEEN 1 AND 5),
-  CONSTRAINT `chk_eval_sec` CHECK (`security` BETWEEN 1 AND 5)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- ------------------------------------------------------------
 -- preventive_maintenance_schedules
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `preventive_maintenance_schedules` (
@@ -439,15 +393,6 @@ CREATE TABLE IF NOT EXISTS `ticket_sequences` (
 CREATE TABLE IF NOT EXISTS `tracking_sequences` (
   `year`    YEAR NOT NULL PRIMARY KEY,
   `last_no` INT  NOT NULL DEFAULT 0
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- ------------------------------------------------------------
--- csm_doc_sequences
--- Atomic per-program/office Feedback / CSM Document Code generation (QF-<CODE>-01).
--- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS `csm_doc_sequences` (
-  `unit_code` VARCHAR(24) NOT NULL PRIMARY KEY,
-  `last_no`   INT         NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------

@@ -7,7 +7,6 @@ import {
   Clock,
   FileSpreadsheet,
   Settings,
-  Star,
   RotateCcw,
   Save,
   Check,
@@ -20,7 +19,6 @@ import { Modal } from '../components/common/Modal';
 import { SelectionActionBar } from '../components/common/SelectionActionBar';
 import { JobRequestFormOverlay } from '../components/common/JobRequestFormOverlay';
 import { JobRequestPrintSheet } from '../components/common/JobRequestPrintSheet';
-import { ClientSatisfactionPrintSheet } from '../components/common/ClientSatisfactionPrintSheet';
 import { PrintPortal } from '../components/common/PrintPortal';
 import { PrintActionControls } from '../components/common/PrintActionControls';
 import { LiveDocumentCanvasEditor } from '../components/common/LiveDocumentCanvasEditor';
@@ -40,27 +38,13 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
     updateRequisitionForm,
     ticketSearch,
     setTicketSearch,
-    evaluations,
     updateFormTemplateConfig,
-    resetFormTemplateConfig,
-    updateCsmTemplateConfig,
-    resetCsmTemplateConfig
+    resetFormTemplateConfig
   } = useData();
   const toastCtx = useOptionalToast();
   const toast = toastCtx?.toast;
 
   const { currentUser, isAdmin, isSuperAdmin, isCampusAdmin, isMaintenance } = useAuth();
-
-  // Active view locked to Job Request Forms (CSM feedback removed)
-  const [activeDocType, setActiveDocType] = useState('job-requests');
-
-  useEffect(() => {
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('fixit_official_docs_type', 'job-requests');
-      }
-    } catch { }
-  }, []);
 
   // Search and Filters
   const [localSearch, setLocalSearch] = useState('');
@@ -69,7 +53,7 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
 
-  useEffect(() => { setPage(1); }, [activeDocType, localSearch, ticketSearch, categoryFilter, statusFilter]);
+  useEffect(() => { setPage(1); }, [localSearch, ticketSearch, categoryFilter, statusFilter]);
 
   // Job Request Modals
   const [selectedDocReq, setSelectedDocReq] = useState(requisitions[0] || null);
@@ -90,16 +74,10 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
     setSelectedDocIds([]);
   };
 
-  // CSM Print Modal
-  const [selectedCsmRecord, setSelectedCsmRecord] = useState(null);
-  const [isCsmPreviewOpen, setIsCsmPreviewOpen] = useState(false);
-
   // Manage Forms Modal
   const [isManageFormsOpen, setIsManageFormsOpen] = useState(false);
   const [isLiveEditorOpen, setIsLiveEditorOpen] = useState(false);
-  const [selectedFormToManage, setSelectedFormToManage] = useState('job-request'); // 'job-request' | 'csm'
   const [jobFormDraft, setJobFormDraft] = useState(null);
-  const [csmFormDraft, setCsmFormDraft] = useState(null);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
 
   const activeSearch = localSearch || ticketSearch || '';
@@ -161,22 +139,6 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
     });
   }, [requisitions, activeSearch, categoryFilter, statusFilter]);
 
-  // Filtered CSM Evaluations
-  const filteredEvaluations = useMemo(() => {
-    const term = activeSearch.trim().toLowerCase();
-    return (evaluations || []).filter(e => {
-      if (!term) return true;
-      return (
-        String(e.docCode || '').toLowerCase().includes(term) ||
-        String(e.controlNo || e.reqId || '').toLowerCase().includes(term) ||
-        String(e.submittedBy || '').toLowerCase().includes(term) ||
-        String(e.serviceAvailed || '').toLowerCase().includes(term) ||
-        String(e.region || '').toLowerCase().includes(term) ||
-        String(e.clientType || '').toLowerCase().includes(term)
-      );
-    });
-  }, [evaluations, activeSearch]);
-
   // Statistics (live registry only — archived records are counted in the Archive Center)
   const activeDocuments = requisitions.filter(r => !r.isArchived);
   const totalCount = activeDocuments.length;
@@ -186,25 +148,14 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
   const handleSaveJobForm = () => {
     if (!jobFormDraft) return;
     updateFormTemplateConfig(jobFormDraft);
-    setSaveSuccessMsg('Job Request Form (QF-PDAS-DC-01) template updated successfully.');
-    setTimeout(() => setSaveSuccessMsg(''), 4000);
+    setSaveSuccessMsg('Job Request Form (QF-PDAS-DC-01) template updated. New requests will use this version; previous forms remain unchanged.');
+    setTimeout(() => setSaveSuccessMsg(''), 4500);
   };
 
-  const [resetTemplateTarget, setResetTemplateTarget] = useState(null); // 'job' | 'csm' | null
+  const [resetTemplateTarget, setResetTemplateTarget] = useState(null); // 'job' | null
 
   const handleResetJobForm = () => {
     setResetTemplateTarget('job');
-  };
-
-  const handleSaveCsmForm = () => {
-    if (!csmFormDraft) return;
-    updateCsmTemplateConfig(csmFormDraft);
-    setSaveSuccessMsg('Client Satisfaction Form (QF-HRM-15) template updated successfully.');
-    setTimeout(() => setSaveSuccessMsg(''), 4000);
-  };
-
-  const handleResetCsmForm = () => {
-    setResetTemplateTarget('csm');
   };
 
   const confirmResetTemplate = () => {
@@ -213,19 +164,8 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
       setJobFormDraft({ ...def });
       setSaveSuccessMsg('Job Request Form reset to institutional defaults.');
       setTimeout(() => setSaveSuccessMsg(''), 4000);
-    } else if (resetTemplateTarget === 'csm') {
-      const def = resetCsmTemplateConfig();
-      setCsmFormDraft({ ...def });
-      setSaveSuccessMsg('Client Satisfaction Measurement form reset to official defaults.');
-      setTimeout(() => setSaveSuccessMsg(''), 4000);
     }
     setResetTemplateTarget(null);
-  };
-
-  const openCsmPreview = (evaluation) => {
-    const matchedReq = requisitions.find(r => r.id === evaluation.reqId || r.controlNo === evaluation.controlNo) || {};
-    setSelectedCsmRecord({ eval: evaluation, req: matchedReq });
-    setIsCsmPreviewOpen(true);
   };
 
   const showSkeleton = useDelayedLoading(Boolean(isLoadingRequisitions) && requisitions.length === 0);
@@ -255,7 +195,6 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
             type="button"
             className="btn btn-primary"
             onClick={() => {
-              setSelectedFormToManage(activeDocType === 'csm-feedback' ? 'csm' : 'job-request');
               setIsLiveEditorOpen(true);
             }}
             style={{
@@ -277,49 +216,40 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
 
       {/* Summary KPI Badges */}
       <div className="role-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-        <button
-          type="button"
-          onClick={() => setActiveDocType('job-requests')}
-          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #001f9c', borderRadius: '10px', padding: '14px 16px', textAlign: 'left', cursor: 'pointer' }}
+        <div
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #001f9c', borderRadius: '10px', padding: '14px 16px', textAlign: 'left' }}
         >
           <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Total Job Request Forms</div>
           <div style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>{totalCount}</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveDocType('job-requests')}
-          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #059669', borderRadius: '10px', padding: '14px 16px', textAlign: 'left', cursor: 'pointer' }}
+        </div>
+        <div
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #059669', borderRadius: '10px', padding: '14px 16px', textAlign: 'left' }}
         >
           <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Approved &amp; Ready</div>
           <div style={{ fontSize: '24px', fontWeight: '800', color: '#059669', marginTop: '2px' }}>{approvedCount}</div>
-        </button>
+        </div>
       </div>
 
-      {/* Primary Form Selector Tabs */}
+      {/* Primary Form Selector Header */}
       <div style={{ display: 'flex', gap: '8px', borderBottom: '2px solid #e2e8f0', paddingBottom: '2px' }}>
-        <button
-          type="button"
-          onClick={() => setActiveDocType('job-requests')}
+        <div
           title="Quality Form QF-PDAS-DC-01 — Official PDAS Facility Maintenance Job Request Form"
           style={{
             padding: '10px 18px',
-            border: 'none',
-            background: 'none',
-            borderBottom: activeDocType === 'job-requests' ? '3px solid #001f9c' : '3px solid transparent',
-            color: activeDocType === 'job-requests' ? '#001f9c' : '#64748b',
+            borderBottom: '3px solid #001f9c',
+            color: '#001f9c',
             fontWeight: '800',
             fontSize: '13.5px',
-            cursor: 'pointer',
             display: 'inline-flex',
             alignItems: 'center',
             gap: '8px'
           }}
         >
           <FileText size={16} /> Job Request Forms (QF-PDAS-DC-01)
-          <span style={{ fontSize: '11px', background: activeDocType === 'job-requests' ? '#dbeafe' : '#f1f5f9', color: activeDocType === 'job-requests' ? '#1e40af' : '#64748b', padding: '2px 8px', borderRadius: '12px' }}>
+          <span style={{ fontSize: '11px', background: '#dbeafe', color: '#1e40af', padding: '2px 8px', borderRadius: '12px' }}>
             {totalCount}
           </span>
-        </button>
+        </div>
       </div>
 
       {/* Content Card with Search & Table */}
@@ -329,13 +259,11 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <h2 className="card-title" style={{ fontSize: '16.5px', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
               <FileSpreadsheet size={18} color="#001f9c" />
-              {activeDocType === 'job-requests'
-                ? `Job Request Registry (${filteredRequisitions.length})`
-                : `Client Satisfaction Feedback Registry (${filteredEvaluations.length})`}
+              {`Job Request Registry (${filteredRequisitions.length})`}
             </h2>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {canArchiveDocuments && activeDocType === 'job-requests' && !isSelectingDocs && filteredRequisitions.length > 0 && (
+              {canArchiveDocuments && !isSelectingDocs && filteredRequisitions.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -374,8 +302,7 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
           </div>
 
           {/* Filter Controls */}
-          {activeDocType === 'job-requests' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', alignItems: 'center' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', alignItems: 'center' }}>
               <select
                 className="select-filter"
                 value={categoryFilter}
@@ -404,12 +331,9 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
                 <option value="completed">Completed</option>
               </select>
             </div>
-          )}
         </div>
 
-        {/* Tab 1: Job Requests Table */}
-        {activeDocType === 'job-requests' && (
-          <>
+        {/* Job Requests Table */}
           {isSelectingDocs && (() => {
             const visibleKeys = filteredRequisitions.map((r) => String(r.id_raw ?? r.id));
             const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedDocIds.includes(k));
@@ -552,109 +476,6 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
               />
             </div>
           )}
-          </>
-        )}
-
-        {/* Tab 2: Client Satisfaction Measurement Table — Admin only */}
-        {isAdmin && activeDocType === 'csm-feedback' && (
-          <>
-          <div className="table-responsive">
-            <table className="data-table data-table-stacked" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-              <thead>
-                <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid #e2e8f0' }}>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>DOC. CODE / REF</th>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>SERVICE AVAILED</th>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>EVALUATED BY</th>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>DATE SUBMITTED</th>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>SATISFACTION RATING</th>
-                  <th scope="col" style={{ padding: '12px 16px', textAlign: 'right', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>ACTION</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredEvaluations.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: '#94a3b8' }}>
-                      No Client Satisfaction Measurement (CSM) records found.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredEvaluations
-                    .slice((Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))) - 1) * pageSize, Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))) * pageSize)
-                    .map((ev, idx) => {
-                    const avgScore = ev.sqd0 !== undefined ? Number(ev.sqd0) : 5;
-                    return (
-                      <tr
-                        key={ev.id || idx}
-                        style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s' }}
-                        onClick={() => openCsmPreview(ev)}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-                      >
-                        <td data-label="Doc. Code / Ref">
-                          <div style={{ fontWeight: '800', color: '#001f9c', whiteSpace: 'nowrap' }}>
-                            {ev.docCode || 'QF-HRM-15'}
-                          </div>
-                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                            Ref: {ev.controlNo || ev.reqId || 'CSM-REC'}
-                          </div>
-                        </td>
-                        <td data-label="Service Availed">
-                          <div style={{ fontWeight: '700', color: '#0f172a', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {ev.serviceAvailed || ev.category || 'Maintenance Service'}
-                          </div>
-                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                            {ev.region || 'Region VI - Western Visayas'}
-                          </div>
-                        </td>
-                        <td data-label="Evaluated By">
-                          <div style={{ fontWeight: '700', color: '#1e293b' }}>{ev.submittedBy || 'Requester'}</div>
-                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>{ev.clientType || 'Government'}</div>
-                        </td>
-                        <td data-label="Date Submitted" style={{ fontSize: '12px', color: '#475569' }}>
-                          {ev.submittedAt || 'Recent'}
-                        </td>
-                        <td data-label="Satisfaction Rating">
-                          <span style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '4px',
-                            padding: '3px 8px', borderRadius: '6px', fontSize: '11.5px', fontWeight: '700',
-                            background: avgScore >= 4 ? '#ecfdf5' : avgScore >= 3 ? '#fffbeb' : '#fef2f2',
-                            color: avgScore >= 4 ? '#047857' : avgScore >= 3 ? '#b45309' : '#b91c1c'
-                          }}>
-                            <Star size={12} fill="currentColor" /> {avgScore} / 5.0 (SQD0)
-                          </span>
-                        </td>
-                        <td className="stacked-actions" data-label="Actions" style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={(e) => { e.stopPropagation(); openCsmPreview(ev); }}
-                            title="View and print official form QF-HRM-15"
-                          >
-                            <Eye size={13} /> View Form
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-          {filteredEvaluations.length > 0 && (
-            <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
-              <Pagination
-                page={Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize)))}
-                totalPages={Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))}
-                onPageChange={setPage}
-                pageSize={pageSize}
-                onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
-                total={filteredEvaluations.length}
-                itemLabel="evaluations"
-              />
-            </div>
-          )}
-        </>
-        )}
       </div>
 
       {/* Modal 1: Job Request Print Preview */}
@@ -693,50 +514,7 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
         </PrintPortal>
       )}
 
-      {/* Modal 2: Client Satisfaction Measurement Print Preview */}
-      <Modal
-        isOpen={isCsmPreviewOpen}
-        onClose={() => setIsCsmPreviewOpen(false)}
-        title={`Official Document (${selectedCsmRecord?.eval?.docCode || 'CSM'}) — Client Satisfaction Measurement`}
-        maxWidth="840px"
-        footer={
-          <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <span style={{ fontSize: '12px', color: '#64748b' }}>
-              Doc. Code: <strong>{selectedCsmRecord?.eval?.docCode || 'Auto-generated'}</strong>
-              {(selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo) && (
-                <> • Ref: <strong>{selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo}</strong></>
-              )}
-            </span>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsCsmPreviewOpen(false)}>Close</button>
-              <PrintActionControls
-                title={`${selectedCsmRecord?.eval?.docCode || 'CSM'} — Client Satisfaction Measurement`}
-                filename={`${selectedCsmRecord?.eval?.docCode || `CSM_${selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo || 'FORM'}`}.pdf`}
-              />
-            </div>
-          </div>
-        }
-      >
-        {selectedCsmRecord && (
-          <div className="jr-preview-sheet-wrap">
-            <ClientSatisfactionPrintSheet
-              evaluation={selectedCsmRecord.eval}
-              request={selectedCsmRecord.req}
-            />
-          </div>
-        )}
-      </Modal>
-
-      {selectedCsmRecord && (
-        <PrintPortal active={isCsmPreviewOpen}>
-          <ClientSatisfactionPrintSheet
-            evaluation={selectedCsmRecord.eval}
-            request={selectedCsmRecord.req}
-          />
-        </PrintPortal>
-      )}
-
-      {/* Modal 3: Manage Forms & Templates */}
+      {/* Modal 2: Manage Forms & Templates */}
       <Modal
         isOpen={isManageFormsOpen}
         onClose={() => setIsManageFormsOpen(false)}
@@ -794,19 +572,16 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
           </p>
 
           {/* Form Selection Tabs */}
-          <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-            <button
-              type="button"
-              onClick={() => setSelectedFormToManage('job-request')}
+          <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '10px' }}>
+            <div
               style={{
                 padding: '12px 16px',
                 borderRadius: '8px',
-                border: selectedFormToManage === 'job-request' ? '2px solid #001f9c' : '1px solid #cbd5e1',
-                background: selectedFormToManage === 'job-request' ? '#eff6ff' : '#ffffff',
-                color: selectedFormToManage === 'job-request' ? '#001f9c' : '#334155',
+                border: '2px solid #001f9c',
+                background: '#eff6ff',
+                color: '#001f9c',
                 fontWeight: '700',
                 fontSize: '13px',
-                cursor: 'pointer',
                 textAlign: 'left'
               }}
             >
@@ -816,7 +591,7 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
               <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>
                 Document Code: QF-PDAS-DC-01
               </div>
-            </button>
+            </div>
           </div>
 
           {saveSuccessMsg && (
@@ -826,7 +601,7 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
           )}
 
           {/* Editor for Form 1: Job Request Form (QF-PDAS-DC-01) */}
-          {selectedFormToManage === 'job-request' && jobFormDraft && (
+          {jobFormDraft && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
                 <div>
@@ -964,139 +739,6 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
               </div>
             </div>
           )}
-
-          {/* Editor for Form 2: Client Satisfaction Measurement (QF-HRM-15) */}
-          {selectedFormToManage === 'csm' && csmFormDraft && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Document Code (Auto-generated per Program / Office)</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value="QF-<PROGRAM>-01 (e.g., QF-BSIT-01, QF-HRM-01)"
-                    readOnly
-                    style={{ background: 'var(--bg-sunken)', color: 'var(--text-muted)', cursor: 'not-allowed' }}
-                    title="Auto-generated sequentially per requester program/office when a CSM evaluation is submitted"
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Revision Number</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={csmFormDraft.revisionNo || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, revisionNo: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Effective Date</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={csmFormDraft.effectiveDate || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, effectiveDate: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Department</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={csmFormDraft.department || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, department: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Office Transacted With</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={csmFormDraft.officeTransactedWith || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, officeTransactedWith: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Default Region</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={csmFormDraft.defaultRegion || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, defaultRegion: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Introductory Description</label>
-                <textarea
-                  className="form-textarea"
-                  rows={2}
-                  value={csmFormDraft.introText || ''}
-                  onChange={e => setCsmFormDraft({ ...csmFormDraft, introText: e.target.value })}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Data Privacy Statement (RA 10173)</label>
-                <textarea
-                  className="form-textarea"
-                  rows={2}
-                  value={csmFormDraft.dataPrivacyText || ''}
-                  onChange={e => setCsmFormDraft({ ...csmFormDraft, dataPrivacyText: e.target.value })}
-                />
-              </div>
-
-              {/* SQD Dimensions Customization */}
-              <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '12px' }}>
-                <label style={{ fontSize: '13px', fontWeight: '800', color: '#001f9c', display: 'block', marginBottom: '8px' }}>
-                  Service Quality Dimensions (SQD 0–8 Questions)
-                </label>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {[
-                    ['sqd0', 'SQD0 (Overall Satisfaction)'],
-                    ['sqd1', 'SQD1 (Time / Speed)'],
-                    ['sqd2', 'SQD2 (Requirements & Steps)'],
-                    ['sqd3', 'SQD3 (Ease of Steps)'],
-                    ['sqd4', 'SQD4 (Information Access)'],
-                    ['sqd5', 'SQD5 (Fees / Costs)'],
-                    ['sqd6', 'SQD6 (Fairness / Walang Palakasan)'],
-                    ['sqd7', 'SQD7 (Courtesy & Helpful Staff)'],
-                    ['sqd8', 'SQD8 (Outcome / Resolution)']
-                  ].map(([k, label]) => (
-                    <div key={k} className="form-grid-label-input" style={{ display: 'grid', gridTemplateColumns: '170px 1fr', gap: '8px', alignItems: 'center' }}>
-                      <span style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>{label}:</span>
-                      <input
-                        type="text"
-                        className="form-input"
-                        value={csmFormDraft[k] || ''}
-                        onChange={e => setCsmFormDraft({ ...csmFormDraft, [k]: e.target.value })}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleResetCsmForm}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                >
-                  <RotateCcw size={14} /> Reset Defaults
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={handleSaveCsmForm}
-                  style={{ background: '#001f9c', border: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                >
-                  <Save size={15} /> Save Feedback Form Template
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </Modal>
 
@@ -1137,16 +779,8 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
         isOpen={Boolean(resetTemplateTarget)}
         onClose={() => setResetTemplateTarget(null)}
         onConfirm={confirmResetTemplate}
-        title={
-          resetTemplateTarget === 'job'
-            ? 'Reset Job Request Template?'
-            : 'Reset Client Satisfaction Template?'
-        }
-        message={
-          resetTemplateTarget === 'job'
-            ? 'Reset the Job Request Form (QF-PDAS-DC-01) template back to institutional defaults?'
-            : 'Reset the Client Satisfaction Measurement (QF-HRM-15) template back to official standards?'
-        }
+        title="Reset Job Request Template?"
+        message="Reset the Job Request Form (QF-PDAS-DC-01) template back to institutional defaults?"
         confirmText="Reset Template"
         isDanger
       />
@@ -1167,7 +801,6 @@ export const OfficialDocuments = ({ onBack, backLabel }) => {
       <LiveDocumentCanvasEditor
         isOpen={isLiveEditorOpen}
         onClose={() => setIsLiveEditorOpen(false)}
-        initialForm={selectedFormToManage}
       />
     </div>
   );

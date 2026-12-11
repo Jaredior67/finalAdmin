@@ -127,7 +127,6 @@ export async function runContractChecks({ repoRoot, frontendDir }) {
         archivedNotifications: [],
         messages: [],
         messageParticipants: [],
-        evaluations: [],
         users: [],
         orgUnits: [],
         campusLocations: [],
@@ -350,7 +349,6 @@ export async function runContractChecks({ repoRoot, frontendDir }) {
       };
       checkParentModalPreserved('CampusAdminDashboard', campusDashSrc, /setIsDecisionModalOpen\(false\);\s*setIsPrintOpen\(true\)/);
       checkParentModalPreserved('SupervisorDashboard', supDashSrc, /setIsActionModalOpen\(false\);\s*setIsPrintOpen\(true\)/);
-      checkParentModalPreserved('FacultyStaffPortal', facultyPortalSrc, /setSelectedTicketDetail\(null\);\s*setEvaluationRequest\(/);
       checkParentModalPreserved('WorkOrderDialogs', woDialogsSrc, /onClose\('print'\)/);
     });
 

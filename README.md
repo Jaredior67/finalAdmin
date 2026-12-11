@@ -115,7 +115,6 @@ capstoneSystem/
 │       ├── routes/
 │       │   ├── authRoutes.js (register, login with lockout, logout)
 │       │   ├── documentRoutes.js (JPG/PNG/PDF allow-list uploads)
-│       │   ├── evaluationRoutes.js (owner-only, one per ticket)
 │       │   ├── lookupRoutes.js
 │       │   ├── messageRoutes.js (participant-only threads)
 │       │   ├── notificationRoutes.js
@@ -164,7 +163,6 @@ capstoneSystem/
 - `routes/notificationRoutes.js` - notifications
 - `routes/messageRoutes.js` - communications
 - `routes/documentRoutes.js` - file/document uploads
-- `routes/evaluationRoutes.js` - service evaluation data
 - `routes/lookupRoutes.js` - lookup tables and campus metadata
 
 ---
@@ -209,7 +207,6 @@ Main tables include:
 - `campus_locations` - building/floor/room references
 - `job_requests` - requisitions or maintenance work orders
 - `job_request_status_history` - status changes audit log
-- `evaluations` - user ratings after work completion
 - `messages` - internal communications
 - `message_replies` - replies to messages
 - `documents` - uploaded files
@@ -417,12 +414,6 @@ The backend registers the following main routes:
 - `POST /api/documents`
 - `GET /api/documents/job-request/:jobRequestId`
 - `GET /api/documents/:id/download` (uploader / requester / assignee / admin)
-
-### Evaluations (requester-only, one per completed ticket)
-
-- `POST /api/evaluations`
-- `GET /api/evaluations`
-- `GET /api/evaluations/job-request/:jobRequestId`
 
 ### Lookups
 

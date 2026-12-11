@@ -121,7 +121,6 @@ export const SettingsPage = ({ onBack, backLabel }) => {
     statusUpdates: currentUser?.notifPrefs?.statusUpdates ?? true,
     urgentAlerts: currentUser?.notifPrefs?.urgentAlerts ?? true,
     signatureGate: currentUser?.notifPrefs?.signatureGate ?? true,
-    evaluationReminders: currentUser?.notifPrefs?.evaluationReminders ?? true,
     preventiveCalendar: currentUser?.notifPrefs?.preventiveCalendar ?? true,
     systemAnnouncements: currentUser?.notifPrefs?.systemAnnouncements ?? true,
     soundEffects: currentUser?.notifPrefs?.soundEffects ?? true
@@ -443,7 +442,6 @@ export const SettingsPage = ({ onBack, backLabel }) => {
         statusUpdates: currentUser?.notifPrefs?.statusUpdates ?? true,
         urgentAlerts: currentUser?.notifPrefs?.urgentAlerts ?? true,
         signatureGate: currentUser?.notifPrefs?.signatureGate ?? true,
-        evaluationReminders: currentUser?.notifPrefs?.evaluationReminders ?? true,
         preventiveCalendar: currentUser?.notifPrefs?.preventiveCalendar ?? true,
         systemAnnouncements: currentUser?.notifPrefs?.systemAnnouncements ?? true,
         soundEffects: currentUser?.notifPrefs?.soundEffects ?? true
@@ -1439,11 +1437,11 @@ export const SettingsPage = ({ onBack, backLabel }) => {
                         <label className="form-label">Document Font Family</label>
                         <select
                           className="form-select"
-                          value={d.fontFamily || 'serif'}
+                          value={d.fontFamily || 'sans'}
                           onChange={e => setD({ fontFamily: e.target.value })}
                         >
+                          <option value="sans">Arial / Inter (Official Clean Sans-Serif)</option>
                           <option value="serif">Times New Roman (Standard Government / ISO Serif)</option>
-                          <option value="sans">Inter / Arial (Modern Clean Sans-Serif)</option>
                         </select>
                       </div>
                       <div className="form-group">
@@ -1549,7 +1547,7 @@ export const SettingsPage = ({ onBack, backLabel }) => {
                       className="btn btn-primary"
                       onClick={() => {
                         updateFormTemplateConfig(templateDraft || {});
-                        setTemplateMsg('Form template & layout configuration successfully saved.');
+                        setTemplateMsg('Form template updated. New job requests will use this version; previous forms remain unchanged.');
                         setTemplateMessageType('success');
                       }}
                       style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}

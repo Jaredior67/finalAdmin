@@ -81,7 +81,6 @@ const ACTION_CONFIG = {
   'request.status.Ongoing': { label: 'Work In Progress', category: 'Work Progress', group: 'maintenance', color: '#0284c7', bg: '#f0f9ff', border: '#bae6fd' },
   'request.status.On Hold': { label: 'Placed On Hold', category: 'Work Progress', group: 'revisions', color: '#b45309', bg: '#fffbeb', border: '#fde68a' },
   'request.status.Rejected': { label: 'Request Rejected', category: 'Revision & Return', group: 'revisions', color: '#b91c1c', bg: '#fef2f2', border: '#fecaca' },
-  'csm_evaluation_submitted': { label: 'CSM Feedback Submitted', category: 'Client Feedback', group: 'maintenance', color: '#047857', bg: '#ecfdf5', border: '#a7f3d0' },
   'request.archived': { label: 'Record Archived', category: 'Archives', group: 'archives', color: '#475569', bg: 'var(--bg-sunken)', border: '#cbd5e1' },
   'request.unarchived': { label: 'Record Restored', category: 'Archives', group: 'archives', color: '#0f766e', bg: '#f0fdfa', border: '#99f6e4' },
   'registration.submitted': { label: 'Registration Submitted', category: 'User Management', group: 'user', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
@@ -165,12 +164,8 @@ const formatDetails = (rawDetails) => {
       const parsed = JSON.parse(str);
       if (typeof parsed === 'object' && parsed !== null) {
         const items = [];
-        if (parsed.csm_doc_code) items.push(`CSM Code: ${parsed.csm_doc_code}`);
         if (parsed.official_tracking_no || parsed.ticket_no) {
           items.push(`Ticket: ${parsed.official_tracking_no || parsed.ticket_no}`);
-        }
-        if (parsed.rating !== undefined && parsed.csm_doc_code) {
-          items.push(`Rating: ${parsed.rating}/5`);
         }
         if (parsed.oldStatus || parsed.newStatus) {
           items.push(`Status: ${parsed.oldStatus || 'N/A'} → ${parsed.newStatus || 'N/A'}`);

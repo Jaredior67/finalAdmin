@@ -3,7 +3,7 @@
  * Run: node backend/scripts/resetData.js  (from repo root or backend/)
  *
  * Clears ALL transactional data (job_requests, status history, notifications,
- * messages, audit_log, evaluations, documents, official_documents, replacements,
+ * messages, audit_log, documents, official_documents, replacements,
  * preventive maintenance, registration requests, password resets, and sequences)
  * while preserving accounts, supervisor links, organizational units, locations,
  * app settings, and revoked session blocklist.
@@ -21,7 +21,6 @@ const { default: db } = await import('../src/config/db.js');
 const TABLES_TO_CLEAR = [
   'audit_log',
   'job_request_status_history',
-  'evaluations',
   'documents',
   'official_documents',
   'replacement_items',
@@ -35,7 +34,6 @@ const TABLES_TO_CLEAR = [
   'job_requests',
   'ticket_sequences',
   'tracking_sequences',
-  'csm_doc_sequences',
 ];
 
 const TABLES_TO_PRESERVE = [
@@ -82,7 +80,7 @@ async function run() {
 
     console.log('\n✅ Reset complete. All transactional data has been cleared.');
     console.log('   Accounts, supervisor links, offices/departments, locations, and settings are preserved.');
-    console.log('   Next ticket will be JR-YYYY-0001 / TRK-YYYY-0001 and CSM Doc. Code 0001.\n');
+    console.log('   Next ticket will be JR-YYYY-0001 / TRK-YYYY-0001.\n');
   } catch (err) {
     console.error('\n❌ Reset failed:', err.message);
     process.exitCode = 1;

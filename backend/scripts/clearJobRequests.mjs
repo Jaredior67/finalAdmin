@@ -21,7 +21,6 @@ try {
 
   // 2. Delete child records
   await conn.query('DELETE FROM job_request_status_history');
-  await conn.query('DELETE FROM evaluations');
   await conn.query('DELETE FROM documents');
 
   // 3. Delete job_requests

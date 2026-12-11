@@ -1,17 +1,85 @@
 import React from 'react';
 
 import isatuLogo from '../../assets/isatu-logo.png';
-import { SCOPE_SECTIONS } from '../../utils/jobRequestIntake';
 import { PDAS_HEAD_NAME, CAMPUS_ADMIN_NAME, APPROVER_TITLE, approvalStamp, formatGovTimestamp, formatDateMDY } from '../../utils/approvalSignatures';
-import { useData } from '../../context/DataContext';
+import { useData, DEFAULT_FORM_TEMPLATE_CONFIG } from '../../context/DataContext';
 import { useAuth } from '../../context/AuthContext';
 
+const SquareCheck = ({ checked = false }) => (
+  <span
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: '9.5px',
+      height: '9.5px',
+      border: '1px solid #000',
+      fontSize: '8px',
+      fontWeight: 'bold',
+      lineHeight: 1,
+      flexShrink: 0,
+      background: '#fff',
+      color: '#000',
+      marginTop: '1px'
+    }}
+  >
+    {checked ? '✓' : '\u00A0'}
+  </span>
+);
+
+const BracketCheck = ({ checked = false }) => (
+  <span style={{ fontFamily: 'inherit', whiteSpace: 'pre' }}>
+    [{checked ? '✓' : ' '}]
+  </span>
+);
+
+const TRADE_ROWS = [
+  [
+    {
+      key: 'drawingDesign',
+      label: '1.   DRAWING/DESIGN',
+      options: ['Floor Plans', 'Detailed Drawings', 'Perspective', 'Specifications', 'List of Materials', 'Other Services']
+    },
+    {
+      key: 'physicalStructures',
+      label: '2.   PHYSICAL STRUCTURES',
+      options: ['New Structure', 'Rehabilitation/Repair', 'Renovation', 'Other Services'],
+      hasRenovationSub: true
+    }
+  ],
+  [
+    {
+      key: 'electrical',
+      label: '3.   ELECTRICAL',
+      options: ['New Installation', 'Repair', 'Rehabilitation', 'Other Services']
+    },
+    {
+      key: 'mechanical',
+      label: '4.   MECHANICAL',
+      options: ['New Installation', 'Repair', 'Rehabilitation', 'Other Services']
+    }
+  ],
+  [
+    {
+      key: 'waterSanitary',
+      label: '5.   WATER/SANITARY',
+      options: ['New Installation', 'Repair', 'Rehabilitation', 'Other Services']
+    },
+    {
+      key: 'airConditioning',
+      label: '6.   AIR CONDITIONING',
+      options: ['New Installation', 'Repair', 'Rehabilitation', 'Other Services']
+    }
+  ]
+];
+
 // Official Print-safe QF-PDAS-DC-01 sheet.
-// Matches the official university document standard (ISAT U Dumangas Campus).
+// Matches the official university paper form (ISAT U Dumangas Campus).
 export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
   const { formTemplateConfig, users } = useData() || {};
   const { currentUser } = useAuth() || {};
-  const tpl = customConfig || formTemplateConfig || {};
+  const isPersistedRequest = Boolean(req?.id || req?.id_raw || req?.ticket_no || req?.controlNo);
+  const tpl = customConfig || req?.formTemplateSnapshot || (isPersistedRequest ? DEFAULT_FORM_TEMPLATE_CONFIG : formTemplateConfig) || DEFAULT_FORM_TEMPLATE_CONFIG;
   const activePdasAdmin = (Array.isArray(users) ? users : []).find(
     (u) => String(u?.role || '').toLowerCase() === 'admin' && String(u?.status || 'active').toLowerCase() === 'active'
   );
@@ -19,7 +87,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
     (String(currentUser?.role || '').toLowerCase() === 'admin' && currentUser?.name && !/^system\s+administrator$/i.test(currentUser.name.trim()) ? currentUser.name.trim() : '') ||
     (activePdasAdmin?.name && !/^system\s+administrator$/i.test(activePdasAdmin.name.trim()) ? activePdasAdmin.name.trim() : '') ||
     PDAS_HEAD_NAME;
-  const tracking = req?.controlNo || req?.ticket_no || req?.id || 'PENDING, issued when the work order is assigned';
+  const tracking = req?.controlNo || req?.ticket_no || req?.id || '';
 
   if (!req) return null;
   const scope = req.scopeOfWorks || {};
@@ -53,7 +121,6 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
   const supervisorApprovalDate = req.supervisorApprovedAt || req.campusAdminApprovedAt || req.requesterApprovedAt;
 
   const hasOpt = (key, opt) => {
-    // 1. Direct match in scope[key].options
     const sec = scope[key];
     if (sec?.options && Array.isArray(sec.options) && sec.options.length > 0) {
       if (sec.options.some(o => String(o).trim().toLowerCase() === String(opt).trim().toLowerCase())) {
@@ -61,7 +128,6 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
       }
     }
 
-    // 2. Identify trade category from category or title/description
     const cat = String(req.category || '').toLowerCase();
     const titleDesc = `${String(req.title || '')} ${String(req.description || '')} ${String(req.notes || '')}`.toLowerCase();
 
@@ -118,10 +184,117 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
     return '';
   };
 
-  const cell = { border: '1px solid #000', padding: '4px 6px', fontSize: '10.5px', verticalAlign: 'top', overflowWrap: 'anywhere', wordBreak: 'break-word' };
-  const fontFamily = tpl.fontFamily === 'sans'
-    ? "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
-    : '"Times New Roman", Times, serif';
+  const fontFamily = tpl.fontFamily === 'serif'
+    ? '"Times New Roman", Times, serif'
+    : 'Arial, Helvetica, sans-serif';
+
+  const departmentValue = String(tpl.department || 'PDAS').replace(/^Department:\s*/i, '').trim() || 'PDAS';
+  const trackingLabel = tpl.trackingLabel || 'Tracking Number:';
+  const clientNameLabel = tpl.clientNameLabel || 'Name of Client:';
+  const clientOfficeLabel = tpl.clientOfficeLabel || 'Office of Client:';
+  const supervisorLabel = tpl.supervisorLabel || 'Immediate Supervisor:';
+  const dateLabel = tpl.dateLabel || 'Date of Request:';
+
+  const actionRemarksText = (req.materialsUsed || req.materials_used)
+    ? `Materials Used: ${req.materialsUsed || req.materials_used}${(actionTaken.returnedToClient?.remarks || req.notes || req.technicianNotes) ? ` | Work Notes: ${req.technicianNotes || actionTaken.returnedToClient?.remarks || req.notes}` : ''}`
+    : (actionTaken.returnedToClient?.remarks || req.notes || req.technicianNotes || '');
+
+  const returnedReason = String(actionTaken.returnedToClient?.reason || '').toLowerCase();
+  const isReturnCannotDo = Boolean(returnedReason.includes('cannot') || returnedReason.includes('can not'));
+  const isReturnPr = Boolean(returnedReason.includes('purchase') || returnedReason.includes('pr') || req.replacementFlag?.isFlagged);
+  const isReturnJr = Boolean(returnedReason.includes('job request') || returnedReason.includes('jr'));
+
+  const gsmChecked = Boolean(
+    actionTaken.endorsedGSMHead?.checked ||
+    req.assignedTo ||
+    req.assignedToId ||
+    req.assigned_to ||
+    ['Ongoing', 'Completed'].includes(req.status)
+  );
+  const returnedChecked = Boolean(actionTaken.returnedToClient?.checked || req.status === 'Returned');
+
+  const lineSpanStyle = {
+    flex: 1,
+    borderBottom: '1px solid #000',
+    minHeight: '13px',
+    padding: '0 4px',
+    fontSize: '9.5px',
+    lineHeight: 1.25
+  };
+
+  const renderTradeCell = (sec) => {
+    const desc = descOf(sec.key);
+    const otherText = scope[sec.key]?.otherServicesText || '';
+    const partialChecked = hasOpt(sec.key, 'Partial');
+    const fullChecked = hasOpt(sec.key, 'Full');
+
+    return (
+      <td
+        key={sec.key}
+        style={{
+          width: '50%',
+          borderRight: sec.key === 'drawingDesign' || sec.key === 'electrical' || sec.key === 'waterSanitary' ? '1px solid #000' : 'none',
+          padding: '3px 7px 4px',
+          verticalAlign: 'top',
+          fontSize: '9.5px',
+          lineHeight: 1.25
+        }}
+      >
+        <div style={{ fontWeight: 'bold', marginBottom: '2px', textTransform: 'uppercase' }}>{sec.label}</div>
+        <div style={{ paddingLeft: '32px' }}>
+          {sec.options.map((opt) => {
+            const checked = hasOpt(sec.key, opt);
+            const isOther = opt === 'Other Services';
+            const isRenovation = sec.hasRenovationSub && opt === 'Renovation';
+            return (
+              <div key={opt} style={{ marginBottom: '1px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <SquareCheck checked={checked} />
+                  <span>{opt}</span>
+                  {isOther && (
+                    <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '11px', maxWidth: '140px', padding: '0 3px', fontSize: '9px' }}>
+                      {otherText}
+                    </span>
+                  )}
+                </div>
+                {isRenovation && (
+                  <div style={{ paddingLeft: '18px', marginTop: '1px' }}>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px', marginBottom: '1px' }}>
+                      <span style={{ minWidth: '34px' }}>Partial</span>
+                      <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '11px', maxWidth: '135px', padding: '0 3px', fontSize: '9px' }}>
+                        {partialChecked ? '✓' : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+                      <span style={{ minWidth: '34px' }}>Full</span>
+                      <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '11px', maxWidth: '135px', padding: '0 3px', fontSize: '9px' }}>
+                        {fullChecked ? '✓' : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div style={{ marginTop: '3px' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>Description of Work:</span>
+            <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', padding: '0 3px', fontSize: '9px' }}>
+              {desc}
+            </span>
+          </div>
+          {!desc && (
+            <>
+              <div style={{ borderBottom: '1px solid #000', height: '12px' }} />
+              <div style={{ borderBottom: '1px solid #000', height: '12px' }} />
+            </>
+          )}
+        </div>
+      </td>
+    );
+  };
 
   return (
     <div
@@ -134,47 +307,67 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
         maxWidth: '780px',
         margin: '0 auto',
         border: 'none',
-        padding: '12px 16px',
+        padding: '10px 14px',
         boxSizing: 'border-box',
-        fontSize: '10.5px',
-        lineHeight: 1.3,
+        fontSize: '9.5px',
+        lineHeight: 1.25,
         overflowWrap: 'anywhere',
         wordBreak: 'break-word'
       }}
     >
       {/* 1. Header Box */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', tableLayout: 'fixed', marginBottom: '8px' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', tableLayout: 'fixed', marginBottom: '7px' }}>
         <tbody>
           <tr>
-            <td style={{ ...cell, width: '70px', textAlign: 'center', verticalAlign: 'middle', borderRight: '1.5px solid #000' }}>
+            <td style={{ width: '74px', borderRight: '1px solid #000', padding: '4px', textAlign: 'center', verticalAlign: 'middle' }}>
               <img
                 src={tpl.customLogoUrl || isatuLogo}
-                alt="Logo"
+                alt="ISAT U Logo"
                 style={{
-                  width: `${tpl.logoWidth || 50}px`,
-                  height: `${tpl.logoWidth || 50}px`,
+                  width: `${tpl.logoWidth || 52}px`,
+                  height: `${tpl.logoWidth || 52}px`,
                   objectFit: 'contain',
                   transform: tpl.logoOffsetX || tpl.logoOffsetY ? `translate(${tpl.logoOffsetX || 0}px, ${tpl.logoOffsetY || 0}px)` : 'none'
                 }}
                 onError={(e) => { e.target.style.display = 'none'; }}
               />
             </td>
-            <td style={{ ...cell, textAlign: 'center', borderRight: '1.5px solid #000', padding: '6px 8px' }}>
-              <div style={{ fontSize: '9.5px', textTransform: 'uppercase', letterSpacing: '0.02em' }}>{tpl.republicLine || 'Republic of the Philippines'}</div>
-              <div style={{ fontSize: '12px', fontWeight: 'bold', textTransform: 'uppercase' }}>{tpl.institutionName || 'ILOILO SCIENCE AND TECHNOLOGY UNIVERSITY'}</div>
-              <div style={{ fontSize: '10.5px', fontWeight: 'bold', textTransform: 'uppercase' }}>{tpl.campusName || 'DUMANGAS CAMPUS'}</div>
-              <div style={{ fontSize: '9px' }}>{tpl.campusAddress || 'P.D. Monfort South, Dumangas, Iloilo'}</div>
-              <div style={{ fontSize: '11.5px', fontWeight: 'bold', marginTop: '4px', textTransform: 'uppercase', letterSpacing: '0.01em' }}>
+            <td style={{ borderRight: '1px solid #000', padding: 0, textAlign: 'center', verticalAlign: 'middle' }}>
+              <div style={{ padding: '4px 8px' }}>
+                <div style={{ fontSize: '8.5px' }}>{tpl.republicLine || 'Republic of the Philippines'}</div>
+                <div style={{ fontSize: '10.5px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.01em' }}>
+                  {tpl.institutionName || 'ILOILO SCIENCE AND TECHNOLOGY UNIVERSITY'}
+                </div>
+                <div style={{ fontSize: '9.5px', fontWeight: 'bold', textTransform: 'uppercase' }}>
+                  {tpl.campusName || 'DUMANGAS CAMPUS'}
+                </div>
+                <div style={{ fontSize: '8.5px' }}>{tpl.campusAddress || 'P.D. Monfort South, Dumangas, Iloilo'}</div>
+              </div>
+              <div style={{ borderTop: '1px solid #000', padding: '4px 8px', fontSize: '10.5px', fontWeight: 'bold', textTransform: 'uppercase' }}>
                 {tpl.documentTitle || 'JOB REQUEST FOR REPAIR, MAINTENANCE AND CONSTRUCTION'}
               </div>
             </td>
-            <td style={{ width: '190px', padding: 0, verticalAlign: 'top' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', tableLayout: 'fixed' }}>
+            <td style={{ width: '210px', padding: 0, verticalAlign: 'top' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '8.5px', tableLayout: 'fixed' }}>
                 <tbody>
-                  <tr><td style={{ ...cell, borderTop: 'none', borderRight: 'none', borderLeft: 'none', fontWeight: 'bold' }}>Department: PDAS</td></tr>
-                  <tr><td style={{ ...cell, borderRight: 'none', borderLeft: 'none' }}>Document Code: <strong>{tpl.documentCode || 'QF-PDAS-DC-01'}</strong></td></tr>
-                  <tr><td style={{ ...cell, borderRight: 'none', borderLeft: 'none' }}>Revision Number: {tpl.revisionNo || '00'}</td></tr>
-                  <tr><td style={{ ...cell, borderBottom: 'none', borderRight: 'none', borderLeft: 'none' }}>Effective Date: {tpl.effectiveDate || 'February 3, 2025'}</td></tr>
+                  <tr style={{ borderBottom: '1px solid #000' }}>
+                    <td style={{ width: '92px', padding: '4px 6px', borderRight: '1px solid #000' }}>Department</td>
+                    <td style={{ padding: '4px 6px', fontWeight: 'bold' }}>{departmentValue}</td>
+                  </tr>
+                  <tr style={{ borderBottom: '1px solid #000' }}>
+                    <td style={{ padding: '4px 6px', borderRight: '1px solid #000' }}>Document Code</td>
+                    <td style={{ padding: '4px 6px', fontWeight: 'bold' }}>{tpl.documentCode || 'QF-PDAS-DC-01'}</td>
+                  </tr>
+                  <tr>
+                    <td style={{ padding: '4px 6px', borderRight: '1px solid #000', lineHeight: 1.3 }}>
+                      <div>Revision Number</div>
+                      <div>Effective Date</div>
+                    </td>
+                    <td style={{ padding: '4px 6px', lineHeight: 1.3 }}>
+                      <div>{tpl.revisionNo || '00'}</div>
+                      <div>{tpl.effectiveDate || 'February 3, 2025'}</div>
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </td>
@@ -182,232 +375,268 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
         </tbody>
       </table>
 
-      {/* 2. Meta Requester Fields */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '8px', fontSize: '10.5px', lineHeight: '1.4', tableLayout: 'fixed' }}>
-        <tbody>
-          <tr>
-            <td style={{ padding: '2px 0', width: '60%', verticalAlign: 'middle' }}>
-              <div>
-                <div><strong>Tracking Number:</strong> <span style={{ textDecoration: 'underline', fontWeight: 'bold' }}>{tracking}</span></div>
-              </div>
-            </td>
-            <td style={{ padding: '2px 0', width: '40%', verticalAlign: 'middle', textAlign: 'right' }}>
-              <strong>Date of Request:</strong> <span style={{ textDecoration: 'underline' }}>{req.date ? formatDateMDY(req.date) : '________________________'}</span>
-            </td>
-          </tr>
-          <tr>
-            <td colSpan={2} style={{ padding: '2px 0', verticalAlign: 'top' }}>
-              <strong>Name of Client:</strong> <span style={{ textDecoration: 'underline' }}>{req.requestedBy || '________________________________________________'}</span>
-              {req.requesterApproved && (
-                <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', paddingLeft: '2px', marginTop: '1px' }}>
-                  ✓ Electronically signed{req.requesterApprovedAt ? ` on ${formatGovTimestamp(req.requesterApprovedAt)}` : ''}
-                </div>
-              )}
-            </td>
-          </tr>
-          <tr>
-            <td colSpan={2} style={{ padding: '2px 0', verticalAlign: 'top' }}>
-              <strong>Office of Client:</strong> <span style={{ textDecoration: 'underline' }}>{req.location || req.department || req.office || '________________________________________________'}</span>
-            </td>
-          </tr>
-          <tr>
-            <td colSpan={2} style={{ padding: '2px 0', verticalAlign: 'top' }}>
-              <strong>Immediate Supervisor:</strong> <span style={{ textDecoration: 'underline' }}>{supervisorDisplay || '________________________________________________'}</span>
-              {isSupervisorElectronicallyApproved && (
-                <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', paddingLeft: '2px', marginTop: '1px' }}>
-                  ✓ Electronically signed{supervisorApprovalDate ? ` on ${formatGovTimestamp(supervisorApprovalDate)}` : ''}
-                </div>
-              )}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      {/* 2. Meta Requester & Signature Fields */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 0.85fr', columnGap: '26px', rowGap: '3px', marginBottom: '7px', fontSize: '9.5px' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+          <span style={{ whiteSpace: 'nowrap' }}>{trackingLabel}</span>
+          <span style={{ ...lineSpanStyle, fontWeight: tracking ? 'bold' : 'normal' }}>{tracking}</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+          <span style={{ whiteSpace: 'nowrap' }}>{dateLabel}</span>
+          <span style={lineSpanStyle}>{req.date ? formatDateMDY(req.date) : ''}</span>
+        </div>
 
-      {/* 3. Areas / Scope of Works Header */}
-      <div style={{
-        border: '1.5px solid #000',
-        background: 'var(--bg-sunken)',
-        textAlign: 'center',
-        fontWeight: 'bold',
-        fontSize: '11px',
-        padding: '3px 0',
-        letterSpacing: '0.04em'
-      }}>
-        AREAS / SCOPE OF WORKS
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>{clientNameLabel}</span>
+            <span style={lineSpanStyle}>{req.requestedBy || ''}</span>
+          </div>
+        </div>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>Signature:</span>
+            <span style={lineSpanStyle}>
+              {req.requesterApproved ? (
+                <span style={{ color: '#1e40af', fontWeight: '600', fontSize: '8.5px' }}>
+                  ✓ Electronically signed{req.requesterApprovedAt ? ` (${formatGovTimestamp(req.requesterApprovedAt)})` : ''}
+                </span>
+              ) : ''}
+            </span>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+          <span style={{ whiteSpace: 'nowrap' }}>{clientOfficeLabel}</span>
+          <span style={lineSpanStyle}>{req.location || req.department || req.office || ''}</span>
+        </div>
+        <div />
+
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>{supervisorLabel}</span>
+            <span style={lineSpanStyle}>{supervisorDisplay}</span>
+          </div>
+        </div>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>Signature:</span>
+            <span style={lineSpanStyle}>
+              {isSupervisorElectronicallyApproved ? (
+                <span style={{ color: '#1e40af', fontWeight: '600', fontSize: '8.5px' }}>
+                  ✓ Electronically signed{supervisorApprovalDate ? ` (${formatGovTimestamp(supervisorApprovalDate)})` : ''}
+                </span>
+              ) : ''}
+            </span>
+          </div>
+        </div>
       </div>
 
-      {/* 4. 2-Column Scope of Works Table: Left [1, 3, 5], Right [2, 4, 6] */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', borderTop: 'none', marginBottom: '8px', tableLayout: 'fixed' }}>
+      {/* 3. AREAS/SCOPE OF WORKS Header */}
+      <div style={{
+        border: '1px solid #000',
+        borderBottom: 'none',
+        background: '#ffffff',
+        textAlign: 'center',
+        fontWeight: 'bold',
+        fontSize: '10px',
+        padding: '2px 0',
+        letterSpacing: '0.02em'
+      }}>
+        AREAS/SCOPE OF WORKS
+      </div>
+
+      {/* 4. 2-Column Scope of Works Table */}
+      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '7px', tableLayout: 'fixed' }}>
         <tbody>
-          {[0, 2, 4].map(row => {
-            const leftSec = SCOPE_SECTIONS[row];
-            const rightSec = SCOPE_SECTIONS[row + 1];
-            return (
-              <tr key={row}>
-                {/* Left Trade Column */}
-                <td style={{ ...cell, width: '50%', borderRight: '1.5px solid #000', padding: '4px 7px' }}>
-                  <div style={{ fontWeight: 'bold', marginBottom: '2px', textTransform: 'uppercase' }}>{leftSec.label}</div>
-                  <div style={{ paddingLeft: '8px' }}>
-                    {leftSec.options.map(opt => (
-                      <div key={opt} style={{ fontSize: '9.5px', lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <span>[{hasOpt(leftSec.key, opt) ? '✓' : ' '}]</span>
-                        <span>{opt}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
-                    <strong>Description of Work:</strong> <span style={{ textDecoration: 'underline' }}>{descOf(leftSec.key) || '____________________'}</span>
-                  </div>
-                  <div style={{ fontSize: '9.5px', marginTop: '2px' }}>
-                    <strong>Date Complied:</strong> <span style={{ textDecoration: 'underline' }}>{compliedOf(leftSec.key) || '____________________'}</span>
+          {TRADE_ROWS.map(([leftSec, rightSec], idx) => (
+            <React.Fragment key={leftSec.key}>
+              <tr style={{ borderTop: idx > 0 ? '1px solid #000' : 'none' }}>
+                {renderTradeCell(leftSec)}
+                {renderTradeCell(rightSec)}
+              </tr>
+              <tr style={{ borderTop: '1px solid #000' }}>
+                <td style={{ borderRight: '1px solid #000', padding: '2px 7px', fontSize: '9.5px' }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+                    <span style={{ whiteSpace: 'nowrap' }}>Date Complied:</span>
+                    <span style={{ flex: 1, fontSize: '9px' }}>{compliedOf(leftSec.key)}</span>
                   </div>
                 </td>
-
-                {/* Right Trade Column */}
-                <td style={{ ...cell, width: '50%', padding: '4px 7px' }}>
-                  <div style={{ fontWeight: 'bold', marginBottom: '2px', textTransform: 'uppercase' }}>{rightSec.label}</div>
-                  <div style={{ paddingLeft: '8px' }}>
-                    {rightSec.options.map(opt => (
-                      <div key={opt} style={{ fontSize: '9.5px', lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <span>[{hasOpt(rightSec.key, opt) ? '✓' : ' '}]</span>
-                        <span>{opt}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
-                    <strong>Description of Work:</strong> <span style={{ textDecoration: 'underline' }}>{descOf(rightSec.key) || '____________________'}</span>
-                  </div>
-                  <div style={{ fontSize: '9.5px', marginTop: '2px' }}>
-                    <strong>Date Complied:</strong> <span style={{ textDecoration: 'underline' }}>{compliedOf(rightSec.key) || '____________________'}</span>
+                <td style={{ padding: '2px 7px', fontSize: '9.5px' }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+                    <span style={{ whiteSpace: 'nowrap' }}>Date Complied:</span>
+                    <span style={{ flex: 1, fontSize: '9px' }}>{compliedOf(rightSec.key)}</span>
                   </div>
                 </td>
               </tr>
-            );
-          })}
+            </React.Fragment>
+          ))}
         </tbody>
       </table>
 
-      {/* 5. ACTION TAKEN Section */}
-      <div style={{ border: '1.5px solid #000', padding: '6px 9px', marginBottom: '8px', fontSize: '10px' }}>
-        <div style={{ fontWeight: 'bold', marginBottom: '5px', textTransform: 'uppercase' }}>ACTION TAKEN:</div>
+      {/* 5. ACTION TAKEN Section (no outer border box, matching paper form) */}
+      <div style={{ fontSize: '9.5px', marginBottom: '8px' }}>
+        <div style={{ fontWeight: 'bold', marginBottom: '4px' }}>ACTION TAKEN:</div>
 
-        {/* Option 1: Endorsed to Design Team */}
-        <div style={{ marginBottom: '6px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-            <div style={{ fontWeight: 'bold' }}>
-              [{actionTaken.endorsedDesignTeam?.checked ? '✓' : ' '}] Endorsed to Design Team for preparations of:
-            </div>
+        {/* Row 1: Endorsed to Design Team */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 185px 78px', columnGap: '10px', alignItems: 'start', marginBottom: '4px' }}>
+          <div style={{ paddingLeft: '24px' }}>
             <div>
-              Received by: <span style={{ textDecoration: 'underline' }}>{actionTaken.endorsedDesignTeam?.receivedBy || '________________________'}</span> &nbsp;&nbsp; Date: <span style={{ textDecoration: 'underline' }}>{actionTaken.endorsedDesignTeam?.date ? formatDateMDY(actionTaken.endorsedDesignTeam.date) : '__________'}</span>
+              <BracketCheck checked={Boolean(actionTaken.endorsedDesignTeam?.checked)} /> Endorsed to Design Team for preparations of:
+            </div>
+            <div style={{ paddingLeft: '26px', marginTop: '1px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <SquareCheck checked={Boolean(actionTaken.endorsedDesignTeam?.detailedPlan)} />
+                <span>Detailed Plan</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <SquareCheck checked={Boolean(actionTaken.endorsedDesignTeam?.powBoq)} />
+                <span>Program of Works and Bill of Quantities</span>
+              </div>
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-            <div style={{ paddingLeft: '22px', fontSize: '10px' }}>
-              <div>[{actionTaken.endorsedDesignTeam?.detailedPlan ? '✓' : ' '}] Detailed Plan</div>
-              <div>[{actionTaken.endorsedDesignTeam?.powBoq ? '✓' : ' '}] Program of Works and Bill of Quantities</div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+              <span style={{ whiteSpace: 'nowrap' }}>Received by:</span>
+              <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', fontSize: '9px', padding: '0 2px' }}>
+                {actionTaken.endorsedDesignTeam?.receivedBy || ''}
+              </span>
             </div>
-            <div style={{ fontSize: '9px', color: '#475569', textAlign: 'center', width: '220px', borderTop: '1px solid #555', paddingTop: '1px' }}>
-              Name and Signature
+            <div style={{ textAlign: 'center', fontSize: '8.5px', paddingLeft: '54px', marginTop: '1px' }}>Name and Signature</div>
+          </div>
+          <div>
+            <div style={{ borderBottom: '1px solid #000', minHeight: '12px', textAlign: 'center', fontSize: '9px' }}>
+              {actionTaken.endorsedDesignTeam?.date ? formatDateMDY(actionTaken.endorsedDesignTeam.date) : ''}
             </div>
+            <div style={{ textAlign: 'center', fontSize: '8.5px', marginTop: '1px' }}>Date</div>
           </div>
         </div>
 
-        {/* Option 2: Endorsed to GSM Head */}
-        <div style={{ marginBottom: '8px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-            <div style={{ fontWeight: 'bold' }}>
-              [{actionTaken.endorsedGSMHead?.checked || Boolean(req.assignedTo || req.assignedToId || req.assigned_to) || ['Ongoing', 'Completed'].includes(req.status) ? '✓' : ' '}] Endorsed to GSM Head for issuance of Work Order
+        {/* Row 2: Endorsed to GSM Head */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 185px 78px', columnGap: '10px', alignItems: 'start', marginBottom: '4px' }}>
+          <div style={{ paddingLeft: '24px' }}>
+            <BracketCheck checked={gsmChecked} /> Endorsed to GSM Head for issuance of
+            <div style={{ paddingLeft: '18px' }}>Work Order</div>
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+              <span style={{ whiteSpace: 'nowrap' }}>Received by:</span>
+              <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', fontSize: '9px', padding: '0 2px' }}>
+                {actionTaken.endorsedGSMHead?.receivedBy || req.assignedTo || ''}
+              </span>
             </div>
+            <div style={{ textAlign: 'center', fontSize: '8.5px', paddingLeft: '54px', marginTop: '1px' }}>Name and Signature</div>
+          </div>
+          <div>
+            <div style={{ borderBottom: '1px solid #000', minHeight: '12px', textAlign: 'center', fontSize: '9px' }}>
+              {actionTaken.endorsedGSMHead?.date ? formatDateMDY(actionTaken.endorsedGSMHead.date) : (gsmChecked && req.date ? formatDateMDY(req.date) : '')}
+            </div>
+            <div style={{ textAlign: 'center', fontSize: '8.5px', marginTop: '1px' }}>Date</div>
+          </div>
+        </div>
+
+        {/* Row 3: Returned to Client */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 185px 78px', columnGap: '10px', alignItems: 'start', marginBottom: '4px' }}>
+          <div style={{ paddingLeft: '24px' }}>
             <div>
-              Received by: <span style={{ textDecoration: 'underline' }}>{actionTaken.endorsedGSMHead?.receivedBy || req.assignedTo || '________________________'}</span> &nbsp;&nbsp; Date: <span style={{ textDecoration: 'underline' }}>{actionTaken.endorsedGSMHead?.date ? formatDateMDY(actionTaken.endorsedGSMHead.date) : (req.date ? formatDateMDY(req.date) : '__________')}</span>
+              <BracketCheck checked={returnedChecked} /> Returned to Client &nbsp;for:
+            </div>
+            <div style={{ paddingLeft: '26px', marginTop: '1px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <SquareCheck checked={isReturnCannotDo} />
+                <span>Request can not be done as per remarks</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <SquareCheck checked={isReturnPr} />
+                <span>Preparation of Purchase Request (PR) for materials needed</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <SquareCheck checked={isReturnJr} />
+                <span>Preparation of Job Request (JR) for procurement</span>
+              </div>
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <div style={{ fontSize: '9px', color: '#475569', textAlign: 'center', width: '220px', borderTop: '1px solid #555', paddingTop: '1px' }}>
-              Name and Signature
+          <div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+              <span style={{ whiteSpace: 'nowrap' }}>Received by:</span>
+              <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', fontSize: '9px', padding: '0 2px' }}>
+                {actionTaken.returnedToClient?.receivedBy || ''}
+              </span>
             </div>
+            <div style={{ textAlign: 'center', fontSize: '8.5px', paddingLeft: '54px', marginTop: '1px' }}>Name and Signature</div>
+          </div>
+          <div>
+            <div style={{ borderBottom: '1px solid #000', minHeight: '12px', textAlign: 'center', fontSize: '9px' }}>
+              {actionTaken.returnedToClient?.date ? formatDateMDY(actionTaken.returnedToClient.date) : ''}
+            </div>
+            <div style={{ textAlign: 'center', fontSize: '8.5px', marginTop: '1px' }}>Date</div>
           </div>
         </div>
 
-        {/* Option 3: Returned to Client — filled by PDAS Director */}
-        <div style={{ marginBottom: '8px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-            <div style={{ fontWeight: 'bold' }}>
-              [{actionTaken.returnedToClient?.checked || req.status === 'Returned' ? '✓' : ' '}] Returned to Client for:
-            </div>
-            <div>
-              Received by: <span style={{ textDecoration: 'underline' }}>{actionTaken.returnedToClient?.receivedBy || '________________________'}</span> &nbsp;&nbsp; Date: <span style={{ textDecoration: 'underline' }}>{actionTaken.returnedToClient?.date ? formatDateMDY(actionTaken.returnedToClient.date) : '__________'}</span>
-            </div>
+        {/* Remarks */}
+        <div style={{ marginTop: '4px', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+            <span style={{ whiteSpace: 'nowrap' }}>Remarks:</span>
+            <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', fontSize: '9px', padding: '0 3px' }}>
+              {actionRemarksText}
+            </span>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-            <div style={{ paddingLeft: '22px', fontSize: '10px' }}>
-              <div>[ ] Request cannot be done as per remarks</div>
-              <div>[ ] Preparation of Purchase Request (PR) for materials needed {req.replacementFlag?.isFlagged ? '(FLAGGED)' : ''}</div>
-              <div>[ ] Preparation of Job Request (JR) for procurement</div>
-            </div>
-            <div style={{ fontSize: '9px', color: '#475569', textAlign: 'center', width: '220px', borderTop: '1px solid #555', paddingTop: '1px' }}>
-              Name and Signature
-            </div>
-          </div>
-          <div style={{ fontSize: '8.5px', color: '#64748b', fontStyle: 'italic', marginTop: '3px', paddingLeft: '2px' }}>
-            * To be filled in by the PDAS Director after receipt of the request.
-          </div>
+          <div style={{ borderBottom: '1px solid #000', height: '13px' }} />
         </div>
 
-        <div style={{ marginTop: '4px', fontSize: '10.5px', lineHeight: 1.5 }}>
-          <strong>Remarks:</strong>{' '}
-          <span style={{ textDecoration: 'underline' }}>
-            {req.materialsUsed || req.materials_used ? (
-              <>
-                <strong>Materials Used:</strong> {req.materialsUsed || req.materials_used}
-                {(actionTaken.returnedToClient?.remarks || req.notes || req.technicianNotes) ? (
-                  <> &nbsp;|&nbsp; <strong>Work Notes:</strong> {req.technicianNotes || actionTaken.returnedToClient?.remarks || req.notes}</>
-                ) : null}
-              </>
-            ) : (
-              actionTaken.returnedToClient?.remarks || req.notes || req.technicianNotes || '____________________________________________________________________________________'
-            )}
-          </span>
-        </div>
-
-        <div style={{ textAlign: 'center', marginTop: '12px' }}>
+        {/* Centered PDAS Head Signature */}
+        <div style={{ textAlign: 'center', marginTop: '10px' }}>
           {pdasApproved && pdasStamp && (
-            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '4px' }}>
+            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '8.5px', marginBottom: '2px' }}>
               ✓ Electronically signed{req.adminApprovedAt ? ` on ${formatGovTimestamp(req.adminApprovedAt)}` : ''}
             </div>
           )}
-          <div style={{ fontWeight: 'bold', fontSize: '11px', letterSpacing: '0.02em', textTransform: 'uppercase' }}>{livePdasHeadName}</div>
-          <div style={{ borderTop: '1px solid #000', width: '220px', margin: '2px auto 2px' }} />
-          <div style={{ fontSize: '10px', fontWeight: 'bold' }}>Head, PDAS</div>
-          <div style={{ fontSize: '9.5px', color: '#334155' }}>Director, Planning Development and Auxiliary Services</div>
+          <div style={{ fontWeight: 'bold', fontSize: '10px', letterSpacing: '0.01em', textTransform: 'uppercase' }}>{livePdasHeadName}</div>
+          <div style={{ borderTop: '1px solid #000', width: '270px', margin: '1px auto 2px' }} />
+          <div style={{ fontSize: '9px' }}>Head, PDAS</div>
+          <div style={{ fontSize: '9px' }}>Director, Planning Development and Auxiliary Services</div>
         </div>
       </div>
 
-      {/* 6. FINAL ACTION Section */}
-      <div style={{ border: '1.5px solid #000', padding: '6px 9px', fontSize: '10px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-          <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
-            <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>FINAL ACTION:</span>
-            <span>[{finalAction.status === 'Approved' || ['Approved', 'Ongoing', 'Completed'].includes(req.status) ? '✓' : ' '}] Approved</span>
-            <span>[{finalAction.status === 'Disapproved' || req.status === 'Rejected' || req.status === 'Returned' ? '✓' : ' '}] Disapproved</span>
-          </div>
+      {/* 6. FINAL ACTION Section (no outer border box, left-aligned Campus Administrator) */}
+      <div style={{ fontSize: '9.5px', marginTop: '10px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '0.95fr 1.05fr', columnGap: '18px', alignItems: 'start' }}>
           <div>
-            <strong>Remarks:</strong> <span style={{ textDecoration: 'underline' }}>{finalAction.remarks || '__________________________________'}</span>
+            <div style={{ fontWeight: 'bold' }}>FINAL ACTION:</div>
+            <div style={{ paddingLeft: '28px', marginTop: '2px', display: 'flex', gap: '28px' }}>
+              <span>
+                <BracketCheck checked={finalAction.status === 'Approved' || ['Approved', 'Ongoing', 'Completed'].includes(req.status)} /> Approved
+              </span>
+              <span>
+                <BracketCheck checked={finalAction.status === 'Disapproved' || req.status === 'Rejected' || req.status === 'Returned'} /> Disapproved
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
+              <span style={{ whiteSpace: 'nowrap' }}>Remarks:</span>
+              <span style={{ flex: 1, borderBottom: '1px solid #000', minHeight: '12px', fontSize: '9px', padding: '0 3px' }}>
+                {finalAction.remarks || ''}
+              </span>
+            </div>
+            <div style={{ borderBottom: '1px solid #000', height: '13px' }} />
           </div>
         </div>
 
-        <div style={{ textAlign: 'center', marginTop: '12px' }}>
+        {/* Left-aligned Campus Administrator */}
+        <div style={{ textAlign: 'left', marginTop: '14px' }}>
           {approverApproved && approverStamp && (
-            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '4px' }}>
+            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '8.5px', marginBottom: '2px' }}>
               ✓ Electronically approved{req.campusAdminApprovedAt ? ` on ${formatGovTimestamp(req.campusAdminApprovedAt)}` : ''}
             </div>
           )}
-          <div style={{ fontWeight: 'bold', fontSize: '11px', letterSpacing: '0.02em' }}>{CAMPUS_ADMIN_NAME}</div>
-          <div style={{ borderTop: '1px solid #000', width: '220px', margin: '2px auto 2px' }} />
-          <div style={{ fontSize: '10px', fontWeight: 'bold' }}>{tpl.approverTitle || APPROVER_TITLE}</div>
+          <div style={{ display: 'inline-block', fontWeight: 'bold', fontSize: '10px', borderBottom: '1px solid #000', paddingBottom: '1px', paddingRight: '6px' }}>
+            {CAMPUS_ADMIN_NAME}
+          </div>
+          <div style={{ fontSize: '9px', marginTop: '1px' }}>{tpl.approverTitle || APPROVER_TITLE}</div>
         </div>
 
-        <div style={{ fontSize: '9px', textAlign: 'right', marginTop: '5px', color: '#475569' }}>
+        <div style={{ fontSize: '8.5px', textAlign: 'left', marginTop: '10px' }}>
           {tpl.copyDistribution || 'Copy distribution: 1 – PDAS, 1 – GSM, 1 – Client'}
         </div>
       </div>

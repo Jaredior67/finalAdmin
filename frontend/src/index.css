@@ -3411,7 +3411,7 @@ input:checked + .toggle-slider:before {
 }
 
 /* ==========================================================================
-   Official print documents (QF-PDAS-DC-01, QF-HRM-15, QR label sheets)
+   Official print documents (QF-PDAS-DC-01, QR label sheets)
 
    <PrintPortal> mounts the document as a direct child of <body>. On screen it
    is hidden; in print everything else in <body> is removed from the layout, so
@@ -3420,8 +3420,7 @@ input:checked + .toggle-slider:before {
    ========================================================================== */
 .print-portal,
 .jr-print-only,
-.qr-print-only,
-.csm-print-only {
+.qr-print-only {
   display: none;
 }
 
@@ -3464,7 +3463,6 @@ input:checked + .toggle-slider:before {
   }
 
   .print-portal .jr-print-sheet,
-  .print-portal .csm-print-document,
   .print-portal .qf-pdas-ta02-sheet,
   .print-portal .qr-label-sheet {
     width: 100% !important;
@@ -3477,7 +3475,6 @@ input:checked + .toggle-slider:before {
   }
 
   .jr-print-sheet table,
-  .csm-print-document table,
   .qf-pdas-ta02-sheet table {
     page-break-inside: avoid;
   }
@@ -4516,20 +4513,6 @@ select.queue-toolbar__control {
   gap: 6px;
   font-weight: 800;
   margin-bottom: 4px;
-}
-
-.wo-card__rating {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  margin-bottom: 12px;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  border-radius: var(--radius-xs);
-  color: #047857;
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .wo-card__actions {
@@ -6640,7 +6623,6 @@ select.queue-toolbar__control {
 
 @media screen and (max-width: 640px) {
   .jr-preview-sheet-wrap .jr-print-sheet,
-  .jr-preview-sheet-wrap .csm-print-document,
   .jr-preview-sheet-wrap .qf-pdas-ta02-sheet {
     min-width: 620px;
   }
@@ -7620,10 +7602,6 @@ select.queue-toolbar__control {
 }
 
 @media (max-width: 480px) {
-  .eval-rating-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-  }
-
   .work-status-grid > button {
     padding: 10px 4px !important;
     font-size: 12px !important;
@@ -8137,19 +8115,6 @@ select.queue-toolbar__control {
 }
 
 @media (max-width: 640px) {
-  .faculty-feedback-banner {
-    margin: 0 12px 14px 12px !important;
-    padding: 12px 14px !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 10px !important;
-  }
-
-  .faculty-feedback-banner > button {
-    width: 100% !important;
-    justify-content: center !important;
-  }
-
   .faculty-scope-row {
     padding: 0 12px 12px 12px !important;
     margin-bottom: 12px !important;
@@ -9949,12 +9914,11 @@ html[data-reduced-motion="true"] *::after {
 
   /* 10. Smooth horizontal panning for A4 official forms inside mobile modals */
   .modal-body .jr-print-sheet,
-  .modal-body .csm-print-document,
   .modal-body .qf-pdas-ta02-sheet {
     min-width: 680px;
   }
 
-  .modal-body:has(.jr-print-sheet, .csm-print-document, .qf-pdas-ta02-sheet) {
+  .modal-body:has(.jr-print-sheet, .qf-pdas-ta02-sheet) {
     overflow-x: auto !important;
     -webkit-overflow-scrolling: touch !important;
   }

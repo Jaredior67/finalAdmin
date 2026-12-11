@@ -168,12 +168,11 @@ export const AnalyticsSummaryPrintSheet = React.forwardRef(function AnalyticsSum
           borderTop: '1px solid #cbd5e1',
           paddingTop: '12px',
           display: 'flex',
-          justifyContent: 'space-between',
+          justifyContent: 'flex-end',
           fontSize: '10.5px',
           color: '#64748b',
         }}
       >
-        <span>Prepared via FixIT PDAS Facility Management System</span>
         <span>Prepared by: <strong>{preparedBy}</strong></span>
       </div>
     </div>

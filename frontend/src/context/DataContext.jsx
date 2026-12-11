@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from './AuthContext';
 import { useToast } from '../components/ui/Toast';
-import { parseCsmUnitCodeFromDocCode, resolveCsmUnitCode } from '../utils/csmDocCode';
 import { playSound } from '../utils/soundEffects';
 import {
   apiRegister,
@@ -57,8 +56,6 @@ import {
   apiUpdateProcurementStatus,
   apiArchiveJobRequest,
   apiUnarchiveJobRequest,
-  apiGetEvaluations,
-  apiSubmitEvaluation,
   apiSendContactMessage,
   apiSendMessage,
   apiEditMessage,
@@ -145,7 +142,6 @@ export const isNotificationForUser = (n, user, roleFlags = {}) => {
       title.includes('Form Filed') ||
       title.includes('Maintenance Flag') ||
       title.includes('Irreparable Item') ||
-      title.includes('Evaluation Submitted') ||
       title.includes('Archived') ||
       title.includes('User Account Removed') ||
       title.includes('Password Change') ||
@@ -163,7 +159,6 @@ export const isNotificationForUser = (n, user, roleFlags = {}) => {
       title.includes('Approved') ||
       title.includes('Disapproved') ||
       title.includes('Ticket Status') ||
-      title.includes('Service Evaluation') ||
       title.includes('Signatures Confirmed') ||
       title.includes('Replacement Status') ||
       title.includes('Scheduled')
@@ -306,7 +301,7 @@ export const DEFAULT_FORM_TEMPLATE_CONFIG = {
   customLogoUrl: '',
 
   // Body Layout & Typography
-  fontFamily: 'serif', // 'serif' ("Times New Roman") | 'sans' ("Inter", Arial, sans-serif)
+  fontFamily: 'sans', // 'sans' ("Inter", Arial, sans-serif) | 'serif' ("Times New Roman")
   showDefectPhoto: true,
   showVerificationQr: false,
   trackingLabel: 'Tracking Number:',
@@ -322,50 +317,6 @@ export const DEFAULT_FORM_TEMPLATE_CONFIG = {
   copyDistribution: 'Copy distribution: 1 – PDAS, 1 – GSM, 1 – Client',
   disclaimerNotice: 'The electronic approvals recorded on this form are internal, timestamped, auditable administrative confirmations and do not constitute legally binding digital signatures. This official document is automatically generated and archived for university facility audit, inventory, and official printing.',
   verificationText: 'Verify this form: scan to check tracking against the PDAS record.',
-};
-
-export const DEFAULT_CSM_TEMPLATE_CONFIG = {
-  // Header
-  republicLine: 'Republic of the Philippines',
-  institutionName: 'ILOILO SCIENCE AND TECHNOLOGY UNIVERSITY',
-  campusAddress: 'La Paz, Iloilo City',
-  documentTitle: 'CLIENT SATISFACTION MEASUREMENT',
-  department: 'HRMO',
-  documentCode: 'QF-HRM-15',
-  revisionNo: '07',
-  effectiveDate: 'April 15, 2026',
-
-  // Intro & Privacy Commitment
-  introText: 'This Client Satisfaction Measurement (CSM) tracks the customer experience of government offices. Your feedback on your recently concluded transaction will help this office provide a better service. Personal information shared will be kept confidential and you always have the option to not answer this form.',
-  dataPrivacyTitle: 'Data Privacy Commitment',
-  dataPrivacyText: 'Pursuant to Republic Act No. 10173, also known as the Data Privacy Act of 2012, Iloilo Science and Technology University affirms its commitment to protect and respect the privacy of its clients and stakeholders. All information collected through the Client Satisfaction Measurement (CSM) Form shall be processed and safeguarded in accordance with the principles of transparency, legitimate purpose, and proportionality, as mandated under the Data Privacy Act of 2012.',
-  consentTitle: 'Consent of Data Subject',
-  consentText: 'I hereby give my consent and authorize Iloilo Science and Technology University to collect, process, share, disclose, or transfer my personal data to authorized third parties when necessary for journalistic, artistic, literary, research, or other lawful purposes, in accordance with the provisions of Republic Act No. 10173, also known as the Data Privacy Act of 2012.',
-
-  // Demographics default
-  officeTransactedWith: 'Physical Development and Auxiliary Services (PDAS)',
-  defaultRegion: 'Region VI - Western Visayas',
-
-  // Citizen\'s Charter Instructions & Questions
-  ccInstructions: "Check mark (✓) your answer to the Citizen's Charter (CC) questions. The Citizen's Charter is an official document that reflects the services of a government agency/office including its requirements, fees, and processing times among others.",
-  cc1Prompt: 'Which of the following best describes your awareness of a CC?',
-  cc2Prompt: 'If aware of CC (answered 1-3 in CC1), would you say that the CC of this office was...?',
-  cc3Prompt: 'If aware of CC (answered codes 1-3 in CC1), how much did the CC help you in your transaction?',
-
-  // SQD Table Instructions & Dimensions
-  sqdInstructions: 'For SQD 0-8, please put a check mark (✓) on the column that best corresponds to your answer.',
-  sqd0: 'I am satisfied with the service that I availed.',
-  sqd1: 'I spent a reasonable amount of time for my transaction.',
-  sqd2: "The office followed the transaction's requirements and steps based on the information provided.",
-  sqd3: 'The steps (including payment) I needed to do for my transaction were easy and simple.',
-  sqd4: 'I easily found information about my transaction from the office or its website.',
-  sqd5: 'I paid a reasonable amount of fees for my transaction.',
-  sqd6: 'I feel the office was fair to everyone, or "walang palakasan", during my transaction.',
-  sqd7: 'I was treated courteously by the staff, and (if asked for help) the staff was helpful.',
-  sqd8: 'I got what I needed from the government office, or (if denied) denial of request was sufficiently explained to me.',
-
-  suggestionsPrompt: 'Suggestions on how we can further improve our services (optional):',
-  footerClosing: 'THANK YOU!'
 };
 
 export const formatTrackingNumber = (cfg, num) => {
@@ -778,6 +729,7 @@ export const DataProvider = ({ children }) => {
           ...(det.notes ? { notes: det.notes } : {}),
           scopeOfWorks: det.scopeOfWorks || undefined,
           actionTaken: det.actionTaken || undefined,
+          formTemplateSnapshot: det.formTemplateSnapshot || null,
           finalAction: det.finalAction || (r.campus_admin_approved || r.status === 'Approved' ? {
             status: 'Approved',
             remarks: r.campus_admin_remarks || '',
@@ -1373,8 +1325,6 @@ export const DataProvider = ({ children }) => {
     return true;
   };
 
-  const [evaluations, setEvaluations] = useState(() => readJson('fixit_pdas_evaluations_v3', [], tabStorage()));
-
   // Isolate user-scoped state cleanly whenever signing out or switching accounts
   const prevSessionUserIdRef = useRef(currentUser?.id ?? null);
   useEffect(() => {
@@ -1387,7 +1337,6 @@ export const DataProvider = ({ children }) => {
     setStatusCounts({});
     setStatusCountsLoaded(false);
     setMessages([]);
-    setEvaluations([]);
     setAllNotifications([]);
     setArchivedNotifications([]);
     setUnreadCount(0);
@@ -1399,71 +1348,9 @@ export const DataProvider = ({ children }) => {
     try {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem('fixit_pdas_messages_v4');
-        sessionStorage.removeItem('fixit_pdas_evaluations_v3');
         sessionStorage.removeItem('fixit_pdas_calendar_v3');
       }
     } catch { /* private browsing */ }
-  }, [currentUser?.id]);
-
-  useEffect(() => {
-    if (!currentUser) return;
-    apiGetEvaluations()
-      .then(rows => {
-        if (Array.isArray(rows)) {
-          const mapped = rows.map(ev => {
-            const parsedCsm = typeof ev.csm_data === 'string'
-              ? (() => { try { return JSON.parse(ev.csm_data); } catch { return null; } })()
-              : (ev.csm_data || null);
-            const mappedDocCode = ev.csm_doc_code || parsedCsm?.docCode || '';
-            const mappedDepartmentCode =
-              parsedCsm?.departmentCode ||
-              parseCsmUnitCodeFromDocCode(mappedDocCode) ||
-              (ev.requester_department ? resolveCsmUnitCode(ev.requester_department) : '');
-            return {
-              id: ev.id ? `EVAL-${ev.id}` : `EVAL-${Date.now()}`,
-              backendId: ev.id,
-              docCode: mappedDocCode,
-              departmentCode: mappedDepartmentCode,
-              requesterDepartment: ev.requester_department || '',
-              reqId: ev.ticket_no || ev.job_request_id,
-              jobRequestId: ev.job_request_id,
-              controlNo: ev.official_tracking_no || ev.ticket_no || ev.job_request_id,
-              category: ev.category || 'General',
-              location: [ev.building, ev.floor, ev.room].filter(Boolean).join(' - ') || 'Unknown',
-              resolutionStatus: ev.resolution_status || 'Completed',
-              submittedBy: ev.evaluated_by_name || 'Requester',
-              submittedAt: ev.created_at ? new Date(ev.created_at).toLocaleString() : '',
-              functionalSuitability: ev.functional_suitability,
-              usability: ev.usability,
-              reliability: ev.reliability,
-              performanceEfficiency: ev.performance_efficiency,
-              security: ev.security,
-              comments: ev.comments || ev.suggestions || '',
-              consent: ev.consent ?? 1,
-              clientType: ev.client_type || 'Government',
-              region: ev.region || 'Region VI - Western Visayas',
-              serviceAvailed: ev.service_availed || ev.official_tracking_no || ev.ticket_no,
-              cc1: ev.cc1,
-              cc2: ev.cc2,
-              cc3: ev.cc3,
-              sqd0: ev.sqd0,
-              sqd1: ev.sqd1,
-              sqd2: ev.sqd2,
-              sqd3: ev.sqd3,
-              sqd4: ev.sqd4,
-              sqd5: ev.sqd5,
-              sqd6: ev.sqd6,
-              sqd7: ev.sqd7,
-              sqd8: ev.sqd8,
-              suggestions: ev.suggestions,
-              csmData: parsedCsm
-            };
-          });
-          setEvaluations(mapped);
-          writeJson('fixit_pdas_evaluations_v3', mapped, tabStorage());
-        }
-      })
-      .catch(() => {});
   }, [currentUser?.id]);
 
   // QF-PDAS-DC-01 Tracking Number sequence config (admin-editable).
@@ -1482,7 +1369,7 @@ export const DataProvider = ({ children }) => {
 
   const updateFormTemplateConfig = (patch) => {
     if (!patch || typeof patch !== 'object') return formTemplateConfig;
-    const next = { ...formTemplateConfig, ...patch };
+    const next = { ...formTemplateConfig, ...patch, updatedAt: new Date().toISOString() };
     setFormTemplateConfig(next);
     writeJson('fixit_form_template_config_v1', next);
     return next;
@@ -1492,27 +1379,6 @@ export const DataProvider = ({ children }) => {
     setFormTemplateConfig({ ...DEFAULT_FORM_TEMPLATE_CONFIG });
     writeJson('fixit_form_template_config_v1', { ...DEFAULT_FORM_TEMPLATE_CONFIG });
     return { ...DEFAULT_FORM_TEMPLATE_CONFIG };
-  };
-
-  // QF-HRM-15 Client Satisfaction Measurement Form Template Configuration (admin-editable).
-  const [csmTemplateConfig, setCsmTemplateConfig] = useState(() => {
-    const saved = readJson('fixit_csm_template_config_v1', null);
-    if (saved && typeof saved === 'object') return { ...DEFAULT_CSM_TEMPLATE_CONFIG, ...saved };
-    return { ...DEFAULT_CSM_TEMPLATE_CONFIG };
-  });
-
-  const updateCsmTemplateConfig = (patch) => {
-    if (!patch || typeof patch !== 'object') return csmTemplateConfig;
-    const next = { ...csmTemplateConfig, ...patch };
-    setCsmTemplateConfig(next);
-    writeJson('fixit_csm_template_config_v1', next);
-    return next;
-  };
-
-  const resetCsmTemplateConfig = () => {
-    setCsmTemplateConfig({ ...DEFAULT_CSM_TEMPLATE_CONFIG });
-    writeJson('fixit_csm_template_config_v1', { ...DEFAULT_CSM_TEMPLATE_CONFIG });
-    return { ...DEFAULT_CSM_TEMPLATE_CONFIG };
   };
 
   const [campusLocations, setCampusLocations] = useState(() => {
@@ -1591,10 +1457,6 @@ export const DataProvider = ({ children }) => {
   useEffect(() => {
     return scheduleIdleStorageWrite('fixit_pdas_calendar_v3', () => calendarEvents, tabStorage());
   }, [calendarEvents]);
-
-  useEffect(() => {
-    return scheduleIdleStorageWrite('fixit_pdas_evaluations_v3', () => evaluations, tabStorage());
-  }, [evaluations]);
 
   useEffect(() => {
     return scheduleIdleStorageWrite('fixit_pdas_tracking_config_v1', () => trackingConfig);
@@ -1720,6 +1582,7 @@ export const DataProvider = ({ children }) => {
         materialsUsed: detail.materials_used || detJson.materialsUsed || target?.materialsUsed || '',
         signedFormConfirmed: detail.signed_form_confirmed !== undefined ? Boolean(detail.signed_form_confirmed) : target?.signedFormConfirmed,
         signedFormScanUrl: detJson.signedFormScanUrl || target?.signedFormScanUrl || '',
+        formTemplateSnapshot: detJson.formTemplateSnapshot || target?.formTemplateSnapshot || null,
         timeline: mappedTimeline,
       };
       setRequisitions(prev => prev.map(r => {
@@ -1882,6 +1745,7 @@ export const DataProvider = ({ children }) => {
       scopeOfWorks: newReq.scopeOfWorks || createDefaultScopeOfWorks(newReq.category, newReq.description),
       actionTaken: newReq.actionTaken || createDefaultActionTaken(),
       finalAction: newReq.finalAction || createDefaultFinalAction(),
+      formTemplateSnapshot: newReq.formTemplateSnapshot || { ...formTemplateConfig },
       replacementFlag: {
         isFlagged: false,
         reason: '',
@@ -1949,6 +1813,7 @@ export const DataProvider = ({ children }) => {
          filed with a photo and the server never received one. */
       photoUrl: newReq.photoUrl || '',
       photoName: newReq.photoName || '',
+      formTemplateSnapshot: newReq.formTemplateSnapshot || { ...formTemplateConfig },
     };
 
     /* Sends the request, or — when there is no connection, or the server has
@@ -2779,152 +2644,6 @@ export const DataProvider = ({ children }) => {
     }
   };
 
-  /* Evaluations are the ISO/IEC 25010 quality record, so they are persisted
-     server-side. This used to push an object into local state and thank the
-     user; nothing was written, the evaluation was gone on refresh, and the
-     admin's aggregate quality figures were computed from whatever happened to
-     still be in one browser's memory. */
-  const submitEvaluation = async (reqId, evalData) => {
-    const target = requisitions.find(r =>
-      r.id === reqId ||
-      r.id_raw === reqId ||
-      r.controlNo === reqId ||
-      r.ticket_no === reqId ||
-      r.officialTrackingNo === reqId ||
-      String(r.id_raw || '') === String(reqId || '') ||
-      String(r.id || '') === String(reqId || '') ||
-      String(r.controlNo || '') === String(reqId || '')
-    );
-    if (!target) {
-      toast(`Request ${reqId} was not found.`, 'error');
-      return null;
-    }
-
-    const isMine = Boolean(
-      currentUser && (
-        (target.requesterId && String(target.requesterId) === String(currentUser.id)) ||
-        (target.userId && String(target.userId) === String(currentUser.id)) ||
-        (target.requestedBy && currentUser.name && target.requestedBy.toLowerCase() === currentUser.name.toLowerCase()) ||
-        (target.requesterEmail && currentUser.email && target.requesterEmail.toLowerCase() === currentUser.email.toLowerCase())
-      )
-    );
-    if (!isMine) {
-      toast('Only the original requester who filed this job request can submit Client Satisfaction (CSM) feedback.', 'error');
-      return null;
-    }
-
-    const nowStr = new Date().toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-    // Calculate fallback ISO ratings from SQD values if available
-    const sqdList = [
-      evalData.sqd0, evalData.sqd1, evalData.sqd2, evalData.sqd3,
-      evalData.sqd4, evalData.sqd5, evalData.sqd6, evalData.sqd7, evalData.sqd8
-    ].map(v => Number(v)).filter(v => !isNaN(v) && v >= 1 && v <= 5);
-    const avgScore = sqdList.length > 0 ? Math.round(sqdList.reduce((a, b) => a + b, 0) / sqdList.length) : 5;
-
-    const fs = evalData.functionalSuitability || evalData.sqd2 || avgScore;
-    const us = evalData.usability || evalData.sqd3 || avgScore;
-    const rel = evalData.reliability || evalData.sqd1 || avgScore;
-    const pe = evalData.performanceEfficiency || evalData.sqd4 || avgScore;
-    const sec = evalData.security || evalData.sqd6 || avgScore;
-
-    const evalEntry = {
-      id: `EVAL-${Date.now()}`,
-      reqId: target?.ticket_no || target?.controlNo || reqId,
-      controlNo: target?.controlNo || target?.ticket_no || reqId,
-      category: target?.category || 'General',
-      location: target?.location || 'Unknown',
-      resolutionStatus: target?.status || 'Unknown',
-      submittedBy: evalData.submittedBy || target?.requestedBy || 'Requester',
-      submittedAt: nowStr,
-      functionalSuitability: fs,
-      usability: us,
-      reliability: rel,
-      performanceEfficiency: pe,
-      security: sec,
-      comments: evalData.comments || evalData.suggestions || '',
-      // Official CSM Form Attributes
-      consent: evalData.consent ?? 1,
-      clientType: evalData.clientType || 'Government',
-      sex: evalData.sex || '',
-      age: evalData.age || '',
-      region: evalData.region || 'Region VI - Western Visayas',
-      serviceAvailed: evalData.serviceAvailed || target?.title || target?.controlNo,
-      cc1: evalData.cc1 || '',
-      cc2: evalData.cc2 || '',
-      cc3: evalData.cc3 || '',
-      sqd0: evalData.sqd0,
-      sqd1: evalData.sqd1,
-      sqd2: evalData.sqd2,
-      sqd3: evalData.sqd3,
-      sqd4: evalData.sqd4,
-      sqd5: evalData.sqd5,
-      sqd6: evalData.sqd6,
-      sqd7: evalData.sqd7,
-      sqd8: evalData.sqd8,
-      suggestions: evalData.suggestions || evalData.comments || '',
-      email: evalData.email || '',
-      csmData: evalData.csmData || evalData
-    };
-
-    let created = null;
-    try {
-      created = await apiSubmitEvaluation({
-        jobRequestId: (target.id_raw || target.id) ?? reqId,
-        functionalSuitability: fs,
-        usability: us,
-        reliability: rel,
-        performanceEfficiency: pe,
-        security: sec,
-        comments: evalData.comments || evalData.suggestions || '',
-        // CSM fields
-        consent: evalData.consent ?? 1,
-        clientType: evalData.clientType || 'Government',
-        region: evalData.region || 'Region VI - Western Visayas',
-        serviceAvailed: evalData.serviceAvailed || target?.title || target?.controlNo,
-        cc1: evalData.cc1 || '',
-        cc2: evalData.cc2 || '',
-        cc3: evalData.cc3 || '',
-        sqd0: evalData.sqd0,
-        sqd1: evalData.sqd1,
-        sqd2: evalData.sqd2,
-        sqd3: evalData.sqd3,
-        sqd4: evalData.sqd4,
-        sqd5: evalData.sqd5,
-        sqd6: evalData.sqd6,
-        sqd7: evalData.sqd7,
-        sqd8: evalData.sqd8,
-        suggestions: evalData.suggestions || evalData.comments || '',
-        csmData: evalEntry
-      });
-    } catch (err) {
-      toast(`Evaluation not saved: ${err?.message || 'rejected by the server.'}`, 'error');
-      return null;
-    }
-
-    const generatedDocCode = created?.docCode || created?.csm_doc_code || '';
-    const generatedDepartmentCode =
-      created?.departmentCode ||
-      parseCsmUnitCodeFromDocCode(generatedDocCode) ||
-      resolveCsmUnitCode(target?.department || currentUser?.department || target?.office || currentUser?.office || '');
-    const savedEntry = {
-      ...evalEntry,
-      backendId: created?.id ?? evalEntry.backendId,
-      docCode: generatedDocCode,
-      departmentCode: generatedDepartmentCode,
-      requesterDepartment: target?.department || currentUser?.department || target?.office || currentUser?.office || '',
-      csmData: { ...(evalEntry.csmData || {}), docCode: generatedDocCode, departmentCode: generatedDepartmentCode }
-    };
-
-    setEvaluations(prev => [savedEntry, ...prev]);
-    toast(
-      generatedDocCode
-        ? `Client satisfaction feedback submitted (${generatedDocCode}) for request ${target?.controlNo || reqId}. Thank you!`
-        : `Client satisfaction feedback submitted for request ${target?.controlNo || reqId}. Thank you!`
-    );
-    return savedEntry;
-  };
-
   const returnFlaggedToMaintenance = async (reqId, remarks = '') => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
     const dbId = target ? (target.id_raw ?? target.id) : reqId;
@@ -3601,14 +3320,6 @@ export const DataProvider = ({ children }) => {
     }, {}),
     [requisitions]
   );
-  // Pending evaluations: completed tickets that have no evaluation submitted yet
-  const pendingEvaluations = React.useMemo(
-    () => requisitions.filter(r =>
-      r.status === 'Completed' &&
-      !evaluations.some(e => e.reqId === r.id || e.controlNo === r.controlNo)
-    ),
-    [requisitions, evaluations]
-  );
 
   // Shared ticket search query — the navbar global search writes here and the
   // faculty ticket lists read it, so there is only one search box.
@@ -3664,7 +3375,6 @@ export const DataProvider = ({ children }) => {
         restoreNotification,
         deleteNotification,
         clearAllNotifications,
-        evaluations,
         totalRequisitions,
         pendingApprovals,
         awaitingSignaturesCount,
@@ -3673,7 +3383,6 @@ export const DataProvider = ({ children }) => {
         unreadMessagesCount,
         replacementFlaggedCount,
         monthlyRequestTotals,
-        pendingEvaluations,
         registerUser,
         addOffice,
         addDepartment,
@@ -3711,7 +3420,6 @@ export const DataProvider = ({ children }) => {
         updateFinalAction,
         archiveRequisition,
         unarchiveRequisition,
-        submitEvaluation,
         addCalendarEvent,
         updateCalendarEvent,
         completeCalendarEvent,
@@ -3732,9 +3440,6 @@ export const DataProvider = ({ children }) => {
         formTemplateConfig,
         updateFormTemplateConfig,
         resetFormTemplateConfig,
-        csmTemplateConfig,
-        updateCsmTemplateConfig,
-        resetCsmTemplateConfig,
         peekNextTrackingNumber,
         generateNextTrackingNumber,
         updateRequisitionTrackingNo,

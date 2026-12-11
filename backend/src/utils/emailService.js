@@ -472,13 +472,12 @@ export async function emailCompleted(requesterEmail, { ticketNo }) {
   const subject = `Work Completed – ${ticketNo}`;
   const body = `
     <p style="margin:0 0 12px;font-size:14px;color:#334155">Hello,</p>
-    <p style="margin:0 0 12px;font-size:14px;color:#334155">Job request <strong>${escapeHtml(ticketNo)}</strong> has been marked as <strong>Completed</strong>.</p>
-    <p style="margin:0;font-size:14px;color:#334155">Please complete the Client Satisfaction Measurement (CSM) form in FixIT PDAS when convenient.</p>`;
+    <p style="margin:0;font-size:14px;color:#334155">Job request <strong>${escapeHtml(ticketNo)}</strong> has been marked as <strong>Completed</strong>.</p>`;
   await sendNotification({
     to: requesterEmail,
     subject,
-    text: `Job request ${ticketNo} is complete. Please submit your Client Satisfaction Measurement (CSM) feedback in FixIT PDAS.`,
-    html: renderEmailHtml(subject, body, 'Submit Feedback', getFrontendUrl()),
+    text: `Job request ${ticketNo} has been marked as Completed.`,
+    html: renderEmailHtml(subject, body, 'View Request', getFrontendUrl()),
   });
 }
 

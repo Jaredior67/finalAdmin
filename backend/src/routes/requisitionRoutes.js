@@ -691,6 +691,12 @@ router.post('/', async (req, res) => {
     await conn.beginTransaction();
     const ticketNo = await generateTicketNo(conn);
 
+    const rawSnapshot = req.body?.formTemplateSnapshot;
+    const formTemplateSnapshot =
+      rawSnapshot && typeof rawSnapshot === 'object' && !Array.isArray(rawSnapshot)
+        ? rawSnapshot
+        : null;
+
     const initialDetails = JSON.stringify({
       title: title || '',
       scopeOfWorks: scopeOfWorks || null,
@@ -699,7 +705,8 @@ router.post('/', async (req, res) => {
       building: building || '',
       floor: floor || '',
       room: room || '',
-      location: req.body.location || ''
+      location: req.body.location || '',
+      ...(formTemplateSnapshot ? { formTemplateSnapshot } : {})
     });
 
     const [result] = await conn.query(
@@ -2403,16 +2410,8 @@ router.put('/:id/status', async (req, res) => {
       req.user.role === 'admin' ? req.user.id : null // avoid duplicate if performing admin
     );
 
-    // Special: If Completed, notify requester and administrators that work is successfully completed
+    // Special: If Completed, notify administrators and supervisor that work is successfully completed
     if (targetStatus === 'Completed') {
-      await notify(
-        conn,
-        jobRequest.requester_id,
-        `Client Satisfaction Feedback Required: ${jobRequest.ticket_no}`,
-        `Your maintenance request ${jobRequest.ticket_no} has been marked Completed by maintenance. Please submit your Client Satisfaction Measurement (CSM) feedback.`,
-        `/job-requests/${req.params.id}`
-      );
-
       await notifyAdmins(
         conn,
         `Work Completed: ${jobRequest.ticket_no}`,

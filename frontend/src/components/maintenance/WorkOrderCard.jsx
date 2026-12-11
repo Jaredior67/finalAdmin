@@ -5,7 +5,6 @@ import {
   User,
   Users,
   Zap,
-  Star,
   Eye,
   AlertTriangle,
   Wrench,
@@ -20,7 +19,6 @@ import { StatusBadge, UrgencyBadge, CategoryPill } from '../common/StatusBadge';
    ========================================================================== */
 export const WorkOrderCard = ({
   task,
-  evaluationScore,
   onStartWork,
   onUpdateStatus,
   onFlagOutcome,
@@ -180,14 +178,6 @@ export const WorkOrderCard = ({
       {task.notes && (
         <div className="wo-card__note">
           <strong>Field Work Log:</strong> {task.notes}
-        </div>
-      )}
-
-      {/* Requester ISO/IEC 25010 evaluation */}
-      {evaluationScore && (
-        <div className="wo-card__rating">
-          <Star size={13} fill="#047857" aria-hidden="true" /> Service Rating:{' '}
-          {evaluationScore} / 5.0
         </div>
       )}
 

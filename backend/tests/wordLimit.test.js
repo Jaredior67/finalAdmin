@@ -43,7 +43,6 @@ const FREE_TEXT_COLUMNS = [
   ['job_requests', 'campus_admin_remarks'],
   ['job_requests', 'rejection_remarks'],
   ['job_request_status_history', 'remarks'],
-  ['evaluations', 'comments'],
   ['messages', 'body'],
   ['message_replies', 'body']
 ];

@@ -55,7 +55,6 @@ export const WorkQueue = ({ activeTab = 'tech-tasks', onTabChange, initialView, 
     verifyJobRequest,
     raiseMaintenanceFlag,
     raiseReplacementFlag,
-    evaluations,
     focusedTicketRef,
     setFocusedTicketRef,
     ticketSearch,
@@ -252,24 +251,6 @@ export const WorkQueue = ({ activeTab = 'tech-tasks', onTabChange, initialView, 
   );
 
   const assignees = useMemo(() => buildAssigneeOptions(myQueue), [myQueue]);
-
-  const evaluationScoreByKey = useMemo(() => {
-    const map = new Map();
-    (evaluations || []).forEach((e) => {
-      const scores = [
-        e.functionalSuitability,
-        e.usability,
-        e.reliability,
-        e.performanceEfficiency,
-        e.security
-      ].filter(Boolean);
-      if (!scores.length) return;
-      const avg = (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1);
-      if (e.reqId != null) map.set(e.reqId, avg);
-      if (e.controlNo) map.set(e.controlNo, avg);
-    });
-    return map;
-  }, [evaluations]);
 
   const activeView = useMemo(
     () => QUEUE_VIEWS.find((v) => v.id === viewId) || QUEUE_VIEWS[0],
@@ -606,7 +587,6 @@ export const WorkQueue = ({ activeTab = 'tech-tasks', onTabChange, initialView, 
               <WorkOrderCard
                 key={task.id}
                 task={task}
-                evaluationScore={evaluationScoreByKey.get(task.id) || evaluationScoreByKey.get(task.controlNo)}
                 onStartWork={handleQuickStartWork}
                 onUpdateStatus={handleOpenStatusDialog}
                 onFlagOutcome={handleOpenFlagDialog}

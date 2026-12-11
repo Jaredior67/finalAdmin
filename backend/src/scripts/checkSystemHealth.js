@@ -107,16 +107,6 @@ async function runHealthCheck() {
     warn(`${badPhones.length} active account(s) have non-standard phone numbers: ${badPhones.map((u) => `${u.email} (${u.contact_number})`).join(', ')}`);
   }
 
-  // 7. CSM evaluations docCode check
-  const [missingDoc] = await pool.query(
-    "SELECT COUNT(*) AS cnt FROM evaluations WHERE csm_doc_code IS NULL OR TRIM(csm_doc_code) = ''"
-  );
-  if (Number(missingDoc[0]?.cnt) === 0) {
-    ok('All CSM evaluations have valid csm_doc_code values');
-  } else {
-    fail(`${missingDoc[0].cnt} CSM evaluation(s) missing csm_doc_code`);
-  }
-
   console.log(`\nSummary: ${issues} failure(s), ${warnings} warning(s).`);
   await pool.end();
   process.exit(issues > 0 ? 1 : 0);

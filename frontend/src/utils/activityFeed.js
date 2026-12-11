@@ -33,7 +33,7 @@ export function isVisibleAuditEntry(item) {
 
 /**
  * Stricter filter for the 5-item Recent Activity feed on the PDAS Dashboard:
- * focuses on facility, maintenance, approval, and CSM workflow activity.
+ * focuses on facility, maintenance, and approval workflow activity.
  */
 export function isOperationalActivity(item) {
   if (!isVisibleAuditEntry(item)) return false;
@@ -232,15 +232,6 @@ export function formatRecentActivity(item) {
         sub,
         dotColor: '#0f766e',
       };
-    case 'csm_evaluation_submitted': {
-      const docCode = jsonDetails?.csm_doc_code || '';
-      const label = [docCode, ticketRef].filter(Boolean).join(' · ');
-      return {
-        text: label ? `CSM feedback submitted: ${label}` : 'Client satisfaction feedback submitted',
-        sub,
-        dotColor: '#059669',
-      };
-    }
     case 'preventive.scheduled':
       return {
         text: plainDetails ? `Preventive task scheduled: ${plainDetails}` : 'Preventive maintenance scheduled',

@@ -109,16 +109,6 @@ configureData({
   updateRequisitionForm: () => {},
   raiseMaintenanceFlag: () => {},
   raiseReplacementFlag: () => {},
-  evaluations: [
-    {
-      reqId: 'R-3',
-      controlNo: 'TRK-2026-0003',
-      functionalSuitability: 4.5,
-      usability: 5,
-      reliability: 4.5,
-      performanceEfficiency: 4
-    }
-  ],
   focusedTicketRef: null,
   setFocusedTicketRef: () => {},
   ticketSearch: '',
@@ -216,12 +206,11 @@ check('four saved views are selectable from the toolbar', () => {
 });
 
 console.log('\nwork order card content');
-check('staff, evaluation and lock state render', () => {
+check('staff and lock state render', () => {
   const html = render('tech-history');
   if (!html.includes('wo-card')) throw new Error('no work order card');
   if (!html.includes('Mark Villanueva')) throw new Error('assigned staff not shown');
   if (!html.includes('wo-card--locked')) throw new Error('completed card not marked read-only');
-  if (!html.includes('4.5')) throw new Error('evaluation average not shown');
   if (html.includes('Archived ticket')) throw new Error('archived ticket leaked into the list');
 });
 check('assigned staff filter is populated from the queue', () => {

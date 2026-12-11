@@ -291,9 +291,9 @@ export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
           alignItems: 'center',
           gap: '8px',
           flexWrap: 'wrap',
-          marginBottom: '14px',
-          paddingBottom: '14px',
-          borderBottom: '1px solid var(--border-subtle, #e2e8f0)'
+          marginBottom: viewMode === 'inbox' ? '14px' : 0,
+          paddingBottom: viewMode === 'inbox' ? '14px' : 0,
+          borderBottom: viewMode === 'inbox' ? '1px solid var(--border-subtle, #e2e8f0)' : 'none'
         }}>
           <button
             type="button"
@@ -341,13 +341,20 @@ export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
               {counts.archived}
             </span>
           </button>
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: '1 1 320px', justifyContent: 'flex-end' }}>
+            <ListSearchField
+              value={localSearch}
+              onChange={setLocalSearch}
+              placeholder="Search notifications…"
+              ariaLabel="Search notifications"
+              style={{ flex: '1 1 200px', maxWidth: '260px', minWidth: '180px' }}
+            />
             {viewMode === 'inbox' && counts.unread > 0 && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={markAllNotificationsRead}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700', whiteSpace: 'nowrap' }}
               >
                 <CheckCheck size={15} color="currentColor" />
                 Mark all read
@@ -358,7 +365,7 @@ export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => { setIsSelecting(true); setSelectedIds([]); }}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700', whiteSpace: 'nowrap' }}
               >
                 <CheckSquare size={14} />
                 Select
@@ -367,15 +374,14 @@ export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
           </div>
         </div>
 
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '14px'
-        }}>
-          {/* Category Filter Pills */}
-          {viewMode === 'inbox' && (
+        {/* Category Filter Pills */}
+        {viewMode === 'inbox' && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '14px'
+          }}>
             <div style={{ display: 'inline-flex', background: 'var(--bg-sunken)', padding: '4px', borderRadius: '10px', gap: '4px', flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -519,17 +525,8 @@ export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
                 Reminders {counts.reminders > 0 && `(${counts.reminders})`}
               </button>
             </div>
-          )}
-
-          {/* Search within inbox / archived notifications */}
-          <ListSearchField
-            value={localSearch}
-            onChange={setLocalSearch}
-            placeholder="Search notifications…"
-            ariaLabel="Search notifications"
-            style={{ flex: '1 1 220px', maxWidth: '320px', marginLeft: 'auto' }}
-          />
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Notifications List Card */}

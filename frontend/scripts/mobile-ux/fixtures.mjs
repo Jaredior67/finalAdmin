@@ -612,8 +612,6 @@ export function createFixtureStore({
     }
   ];
 
-  const evaluations = [];
-
   return {
     users,
     pendingRegistrations,
@@ -626,7 +624,6 @@ export function createFixtureStore({
     messages,
     preventiveSchedules,
     auditLog,
-    evaluations,
     nextSeq: 1000
   };
 }
@@ -922,16 +919,6 @@ export function handleApiRequest(store, { method = 'GET', pathWithQuery = '/', b
 
   if (pathname.startsWith('/messages/')) {
     return { status: 200, json: { ok: true } };
-  }
-
-  if (m === 'GET' && pathname === '/evaluations') {
-    return { status: 200, json: store.evaluations };
-  }
-
-  if (m === 'POST' && pathname === '/evaluations') {
-    const ev = { id: ++store.nextSeq, ...data, created_at: new Date().toISOString() };
-    store.evaluations.push(ev);
-    return { status: 201, json: ev };
   }
 
   if (m === 'GET' && pathname === '/lookups/campus-locations') {

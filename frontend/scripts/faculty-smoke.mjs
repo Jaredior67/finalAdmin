@@ -105,8 +105,6 @@ configureData({
   completeStandardFormForUrgent: () => {},
   messages: [],
   sendMessage: () => {},
-  evaluations: [],
-  submitEvaluation: () => {},
   campusLocations: [
     { building: 'CEA', floor: '2nd Floor', room: 'CEA 204' }
   ],

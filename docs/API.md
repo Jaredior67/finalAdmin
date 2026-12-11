@@ -36,7 +36,6 @@ and `audit_log`.
 
 ## Supporting resources
 
-- `GET /api/evaluations` + `POST /api/evaluations` (requester-only, one per completed ticket)
 - `GET|POST /api/messages`, `POST /api/messages/:id/replies` (sender/recipient only)
 - `GET /api/notifications`, `PUT /:id/read`, `PUT /read-all` (own only)
 - `POST /api/documents` (JPG/PNG/PDF ≤ 10 MB, renamed), `GET /job-request/:id`, `GET /:id/download` (owner chain)

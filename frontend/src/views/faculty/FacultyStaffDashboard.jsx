@@ -286,11 +286,6 @@ export const FacultyStaffDashboard = ({ onNavigate }) => {
           if (setFocusedTicketRef) setFocusedTicketRef(ticket.controlNo || ticket.id);
           goTickets();
         }}
-        onEvaluate={(ticket) => {
-          setSelectedTicketDetail(null);
-          if (setFocusedTicketRef) setFocusedTicketRef(ticket.controlNo || ticket.id);
-          goHistory();
-        }}
         onPrint={(ticket) => {
           setSelectedReqForPrint(ticket);
           setIsPrintModalOpen(true);

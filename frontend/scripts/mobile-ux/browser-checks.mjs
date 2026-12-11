@@ -591,20 +591,6 @@ export function buildBrowserTestSuite() {
     await ctx.cdp.waitFor('document.querySelector(".modal-card")?.innerText.includes("Approve Request")', { label: 'Returned to Supervisor Action Modal' });
   });
 
-  add('T1-F8-4', 1, 'F8', 'FacultyStaffPortal nested stack: Ticket Detail -> CSM Feedback -> Back returns to Ticket Detail', ['faculty'], ['360x800', '390x844'], async (ctx) => {
-    await openRolePage(ctx, 'faculty', '360x800', { hash: 'faculty-history' });
-    await assertCleanLayout(ctx.cdp, 'Faculty RequisitionHistory');
-    await ctx.cdp.clickByText('REQ-2026-004', { scopeSelector: 'main' }).catch(async () => {
-      await ctx.cdp.clickByText('View', { scopeSelector: 'main' });
-    });
-    await ctx.cdp.waitFor('Boolean(document.querySelector(".modal-card"))', { label: 'Ticket Detail Modal' });
-    await ctx.cdp.clickByText('Complete Feedback (CSM)', { scopeSelector: '.modal-card' });
-    await ctx.cdp.waitFor('document.querySelector(".modal-card")?.innerText.includes("Client Satisfaction")', { label: 'CSM Modal' });
-    await assertCleanLayout(ctx.cdp, 'EvaluationForm Modal');
-    await clickModalBackButton(ctx.cdp);
-    await ctx.cdp.waitFor('document.querySelector(".modal-card")?.innerText.includes("REQ-2026-004")', { label: 'Returned to Ticket Detail Modal' });
-  });
-
   add('T1-F8-5', 1, 'F8', 'Maintenance WorkQueue & WorkOrderDialogs: detail -> View Form -> Back returns to detail', ['maintenance', 'technician'], ['360x800', '390x844'], async (ctx) => {
     await openRolePage(ctx, 'maintenance', '360x800', { hash: 'tech-tasks' });
     await assertCleanLayout(ctx.cdp, 'WorkQueue');

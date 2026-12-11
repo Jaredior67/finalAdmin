@@ -1,13 +1,12 @@
 /* Guards the class of bug where a UI action looks like it saved and no API call
  * is ever made.
  *
- * Four DataContext actions — status change, archive, evaluation submission and
- * replacement flag — mutated local React state and fired a success toast without
- * ever calling the server. A technician completing a work order, an admin
- * archiving a ticket, a requester submitting a service evaluation and a
- * technician flagging an irreparable item all reported success while writing
- * nothing to MySQL. The next refreshRequisitions() discarded the change, and the
- * server's status history, audit log and notifications never happened.
+ * Three DataContext actions — status change, archive, and replacement flag —
+ * mutated local React state and fired a success toast without ever calling the
+ * server. A technician completing a work order, an admin archiving a ticket,
+ * and a technician flagging an irreparable item all reported success while
+ * writing nothing to MySQL. The next refreshRequisitions() discarded the change,
+ * and the server's status history, audit log and notifications never happened.
  *
  * These checks fail if any of them stops calling its endpoint again.
  *
@@ -49,7 +48,6 @@ const REQUIRED = [
   ['updateRequisitionStatus', 'apiUpdateJobRequestStatus', 'PUT /job-requests/:id/status'],
   ['archiveRequisition', 'apiArchiveJobRequest', 'PUT /job-requests/:id/archive'],
   ['unarchiveRequisition', 'apiUnarchiveJobRequest', 'PUT /job-requests/:id/unarchive'],
-  ['submitEvaluation', 'apiSubmitEvaluation', 'POST /evaluations'],
   ['raiseReplacementFlag', 'apiFlagReplacement', 'POST /job-requests/:id/replacement-flag'],
   ['confirmSignatures', 'apiUpdateJobRequestStatus', 'PUT /job-requests/:id/status']
 ];
