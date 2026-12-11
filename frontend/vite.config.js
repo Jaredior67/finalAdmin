@@ -1,6 +1,5 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import basicSsl from '@vitejs/plugin-basic-ssl'
 
 // HTTPS dev mode for mobile LAN testing: phones only allow the live camera
 // on https:// (or localhost). Start with `npm.cmd run dev:https` (vite --mode https)
@@ -32,8 +31,13 @@ function buildVersionPlugin() {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode }) => {
   const enableHttps = envHttps || mode === 'https';
+  const httpsPlugins = [];
+  if (enableHttps) {
+    const { default: basicSsl } = await import('@vitejs/plugin-basic-ssl');
+    httpsPlugins.push(basicSsl());
+  }
   return {
   base: './',
   define: {
@@ -76,7 +80,7 @@ export default defineConfig(({ mode }) => {
   plugins: [
     react(),
     buildVersionPlugin(),
-    ...(enableHttps ? [basicSsl()] : []),
+    ...httpsPlugins,
   ],
   server: {
     host: true,      // Listen on all network interfaces (0.0.0.0)
