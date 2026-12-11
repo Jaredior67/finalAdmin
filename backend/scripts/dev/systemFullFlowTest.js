@@ -14,7 +14,7 @@
  *    - Security (IDOR protection, role-based transition guards, password hashing)
  */
 
-import pool from '../src/config/db.js';
+import pool from '../../src/config/db.js';
 
 const BASE_URL = process.env.API_BASE || 'http://localhost:5000/api';
 

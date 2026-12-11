@@ -140,6 +140,12 @@ router.get('/:id/pdf', renderLimiter, async (req, res) => {
     res.send(pdfBuffer);
   } catch (err) {
     console.error('GET /:id/pdf error:', err);
+    const msg = String(err?.message || '');
+    if (/Word|COM|exportToPdf|powershell|ENOENT|not created/i.test(msg)) {
+      return res.status(503).json({
+        message: 'Server-side Word-to-PDF export is unavailable on this host. Please use the in-app Print / Save as PDF button instead.'
+      });
+    }
     res.status(500).json({ message: 'Failed to fetch official PDF.' });
   }
 });

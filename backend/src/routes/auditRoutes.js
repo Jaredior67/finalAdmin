@@ -9,7 +9,7 @@ const router = Router();
    and the role already reaches Analytics & Reports and Official Documents. */
 router.use(verifyToken, requireRole('superadmin', 'admin', 'campus_admin'));
 
-// GET /api/audit-log — read-only accountability trail for PDAS Admin and the
+// GET /api/audit-log — read-only accountability trail for PDAS Director and the
 // Campus Administrator.
 // Newest first, capped to keep the response small.
 //

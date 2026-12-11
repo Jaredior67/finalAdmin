@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { UserPlus, CheckCircle2, AlertCircle, Eye, EyeOff, ShieldCheck, Search, Building2, ChevronDown, Check, X } from 'lucide-react';
+import { UserPlus, CheckCircle2, AlertCircle, Eye, EyeOff, ShieldCheck, Search, Building2, ChevronDown, Check, X, Save, Trash2 } from 'lucide-react';
 import { Modal } from '../common/Modal';
-import { ProfilePhotoPicker } from '../common/ProfilePhotoPicker';
 import { useData } from '../../context/DataContext';
 import { apiGetRegistrationStatus, apiCreateUser } from '../../backend/api';
 import { Spinner } from '../ui/Spinner';
+import { sanitizePhoneInput, validatePhone11 } from '../../utils/inputValidation';
+import { PasswordStrengthPanel, PasswordMatchHint } from '../common/PasswordStrengthPanel';
+import { getPasswordValidationError } from '../../utils/passwordPolicy';
 
 /**
  * Outcome panel shown to an applicant who has not been given an account yet.
@@ -18,20 +20,20 @@ function RegistrationStatusNotice({ result }) {
   const status = result?.status;
   const styles = {
     approved: { bg: '#ecfdf5', border: '#6ee7b7', color: '#047857', title: 'Approved' },
-    pending: { bg: '#fffbeb', border: '#fcd34d', color: '#92400e', title: 'Awaiting Administrator review' },
-    rejected: { bg: '#fef2f2', border: '#fecaca', color: '#b91c1c', title: 'Not approved' },
-    not_found: { bg: 'var(--bg-sunken)', border: '#e2e8f0', color: '#64748b', title: 'No application found' },
+    pending: { bg: '#fffbeb', border: '#fcd34d', color: '#92400e', title: 'Waiting for approval' },
+    rejected: { bg: '#fef2f2', border: '#fecaca', color: '#b91c1c', title: 'Registration not approved' },
+    not_found: { bg: 'var(--bg-sunken)', border: '#e2e8f0', color: '#64748b', title: 'No registration found' },
   };
   const tone = styles[status] || styles.not_found;
 
   const message =
     status === 'approved'
-      ? 'The account is active — you can sign in now.'
+      ? 'Your account is active — you can sign in now.'
       : status === 'pending'
-        ? 'The PDAS Administrator has not finished reviewing this application yet.'
+        ? 'The PDAS Director is still reviewing your registration.'
         : status === 'rejected'
-          ? (result.reason || 'The application was not approved. Contact the PDAS Administrator for details.')
-          : 'Nothing is on file for that address. Check the spelling, or register again.';
+          ? (result.reason || 'Your registration was not approved. Contact the PDAS Director for details.')
+          : 'We could not find a registration for that email. Check the spelling, or register again.';
 
   return (
     <div style={{
@@ -412,16 +414,56 @@ function SearchableOfficeSelect({
       )}
 
       <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '5px' }}>
-        💡 Choose from the campus list or type your specific office if not listed.
+        Choose from the campus list or type your specific office if not listed.
       </div>
     </div>
   );
 }
 
-export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = false, onUserCreated }) => {
-  const { registerUser, offices, departments } = useData();
+const SELF_REG_DRAFT_KEY = 'fixit_self_registration_draft_v1';
 
-  const [formData, setFormData] = useState({
+const readSelfRegDraft = () => {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SELF_REG_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeSelfRegDraft = (data) => {
+  const { password: _pw, ...safeFields } = data || {};
+  const payload = { data: safeFields, savedAt: new Date().toISOString() };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SELF_REG_DRAFT_KEY, JSON.stringify(payload));
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+};
+
+const clearSelfRegDraft = () => {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SELF_REG_DRAFT_KEY);
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+};
+
+export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = false, onUserCreated }) => {
+  const { registerUser, offices, departments, orgUnits = [] } = useData();
+
+  const [initialDraft] = useState(() => readSelfRegDraft());
+  const [draftSavedAt, setDraftSavedAt] = useState(() => initialDraft?.savedAt || null);
+  const [formData, setFormData] = useState(() => ({
     firstName: '',
     middleName: '',
     lastName: '',
@@ -434,19 +476,28 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
     gender: 'Male',
     gmail: '',
     contactNumber: '',
+    ...(initialDraft?.data || {}),
     password: ''
-  });
+  }));
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  const [idFile, setIdFile] = useState(null);
-  const [idPreview, setIdPreview] = useState(null);
   const [submitted, setSubmitted] = useState(false);
+  const [createdSupervisorName, setCreatedSupervisorName] = useState(null);
   const [error, setError] = useState('');
+
+  const matchedOrgUnit = useMemo(() => {
+    const isFaculty = formData.userType === 'Faculty';
+    const isStaff = formData.userType === 'Administrative Staff';
+    if (!isFaculty && !isStaff) return null;
+    const targetType = isFaculty ? 'department' : 'office';
+    const targetName = (isFaculty ? formData.department : formData.office || '').trim().toLowerCase();
+    if (!targetName) return null;
+    return (orgUnits || []).find(
+      (u) => !u.isArchived && u.type === targetType && String(u.name || '').trim().toLowerCase() === targetName
+    ) || null;
+  }, [orgUnits, formData.userType, formData.department, formData.office]);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  // RA 10173 (Data Privacy Act) consent. For self-registration it requires explicit opt-in;
-  // for Super Admin account provisioning, administrator authorization is active.
-  const [consentGiven, setConsentGiven] = useState(Boolean(isAdmin));
   // Applicant-facing outcome lookup. Before this existed an applicant had no
   // way to learn that their application was rejected — they could not sign in
   // (no account yet) and no notification could be addressed to them.
@@ -455,62 +506,6 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
   const [statusBusy, setStatusBusy] = useState(false);
   const [statusError, setStatusError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-
-
-  /* The ID photo travels as a base64 data-URL inside the registration payload.
-     A phone camera delivers 3–8MB, which becomes 4–11MB of base64 — far past
-     what any column should carry and slow enough to stall the upload. Downscale
-     to a reviewer-readable size first and step quality down only if the result
-     is still over budget. */
-  const MAX_IMAGE_DIMENSION = 1024;
-  const MAX_IMAGE_DATA_URL_CHARS = 700 * 1024;
-
-  const readAndDownscale = (file) =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('The image could not be read.'));
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          try {
-            const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(img.width, img.height));
-            const width = Math.max(1, Math.round(img.width * scale));
-            const height = Math.max(1, Math.round(img.height * scale));
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
-
-            let quality = 0.82;
-            let dataUrl = canvas.toDataURL('image/jpeg', quality);
-            while (dataUrl.length > MAX_IMAGE_DATA_URL_CHARS && quality > 0.4) {
-              quality -= 0.15;
-              dataUrl = canvas.toDataURL('image/jpeg', quality);
-            }
-            resolve(dataUrl);
-          } catch (err) {
-            reject(err);
-          }
-        };
-        img.onerror = () => reject(new Error('Image could not be decoded.'));
-        img.src = event.target.result;
-      };
-      reader.readAsDataURL(file);
-    });
-
-  const handlePhotoFile = async (file) => {
-    if (!file) return;
-    setError('');
-    try {
-      const dataUrl = await readAndDownscale(file);
-      setIdFile(file);
-      setIdPreview(dataUrl);
-    } catch {
-      setError('That photo could not be read. Please try a different file.');
-    }
-  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -530,31 +525,26 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
       setError('Please select or type your administrative office.');
       return;
     }
-    // Must mirror passwordError() in backend/src/routes/authRoutes.js. The server
-    // enforced 8+/letter/number while this form only asked for 6 characters, so a
-    // valid-looking registration could still bounce with a message about rules the
-    // applicant was never shown.
-    if (formData.password.length < 8) {
-      setError('Create a password with at least 8 characters.');
+    // Mirrors shared validatePassword() on the backend.
+    const pwErr = getPasswordValidationError(formData.password, {
+      firstName: formData.firstName,
+      lastName: formData.lastName,
+      email: formData.gmail,
+      idNumber: formData.idNumber,
+    });
+    if (pwErr) {
+      setError(pwErr);
       return;
     }
-    if (!/[A-Za-z]/.test(formData.password) || !/[0-9]/.test(formData.password)) {
-      setError('Password must include at least one letter and one number.');
+    const phoneErr = validatePhone11(formData.contactNumber, { required: true, label: 'Mobile number' });
+    if (phoneErr) {
+      setError(phoneErr);
       return;
     }
     if (formData.password !== confirmPassword) {
       setError('Passwords do not match. Please re-enter your confirm password.');
       return;
     }
-    if (!idPreview && !idFile) {
-      setError('Please attach a photo to be used as your profile.');
-      return;
-    }
-    if (!consentGiven && !isAdmin) {
-      setError('Please accept the Data Privacy notice before submitting your application.');
-      return;
-    }
-
     setError('');
     setIsSubmitting(true);
     try {
@@ -568,7 +558,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           backendRole = 'campus_admin';
         }
 
-        await apiCreateUser({
+        const createdRes = await apiCreateUser({
           firstName: formData.firstName.trim(),
           middleName: formData.middleName.trim() || null,
           lastName: formData.lastName.trim(),
@@ -581,31 +571,30 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           office: (backendRole === 'staff' || backendRole === 'campus_admin') ? (formData.office?.trim() || null) : null,
           contactNumber: formData.contactNumber?.trim() || null,
           gender: formData.gender || null,
-          idPhotoUrl: idPreview,
           specialization: backendRole === 'maintenance' ? (formData.specialization || 'General Campus Facility') : null,
         });
+
+        setCreatedSupervisorName(createdRes?.supervisorName || matchedOrgUnit?.supervisorName || null);
 
         if (onUserCreated) {
           await onUserCreated();
         }
+        clearSelfRegDraft();
+        setDraftSavedAt(null);
         setSubmitted(true);
       } else {
         // Map display label to backend role string.
-        // Supervisor status is granted by the PDAS Admin after approval — it is
+        // Supervisor status is granted by the PDAS Director after approval — it is
         // never self-declared during registration.
         const backendRole = formData.userType === 'Administrative Staff' ? 'staff' : 'faculty';
         await registerUser({
           ...formData,
           role: backendRole,
           isSupervisor: false,
-          is_supervisor: 0,
-          idFileName: idFile ? idFile.name : 'Attached_Photo_of_ID.jpg',
-          idPreviewUrl: idPreview,
-          idPhotoUrl: idPreview,
-          // Timestamped at the moment the applicant ticks the box; the server
-          // records it on registration_requests and copies it to users on approval.
-          consentAt: consentGiven ? new Date().toISOString() : null
+          is_supervisor: 0
         });
+        clearSelfRegDraft();
+        setDraftSavedAt(null);
         setSubmitted(true);
       }
     } catch (requestError) {
@@ -636,13 +625,32 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
     }
   };
 
-  const handleResetAndClose = () => {
-    setSubmitted(false);
-    setError('');
-    setStatusEmail('');
-    setStatusResult(null);
-    setStatusError('');
+  // Automatically save non-sensitive registration fields as a local draft while typing (passwords are never stored)
+  useEffect(() => {
+    if (!isOpen || submitted || isSubmitting) return undefined;
+    const hasInput = Boolean(
+      formData.firstName.trim() ||
+      formData.middleName.trim() ||
+      formData.lastName.trim() ||
+      formData.extName.trim() ||
+      formData.idNumber.trim() ||
+      formData.gmail.trim() ||
+      formData.contactNumber.trim() ||
+      formData.office.trim()
+    );
+    if (!hasInput) return undefined;
+    const timer = setTimeout(() => {
+      const saved = writeSelfRegDraft(formData);
+      if (saved) setDraftSavedAt(saved.savedAt);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [formData, isOpen, submitted, isSubmitting]);
+
+  const handleDiscardDraft = () => {
+    clearSelfRegDraft();
+    setDraftSavedAt(null);
     setConfirmPassword('');
+    setError('');
     setFormData({
       firstName: '',
       middleName: '',
@@ -658,9 +666,34 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
       contactNumber: '',
       password: ''
     });
-    setIdFile(null);
-    setIdPreview(null);
-    setConsentGiven(Boolean(isAdmin));
+  };
+
+  const handleResetAndClose = () => {
+    setSubmitted(false);
+    setCreatedSupervisorName(null);
+    setError('');
+    setStatusEmail('');
+    setStatusResult(null);
+    setStatusError('');
+    setConfirmPassword('');
+    const savedDraft = readSelfRegDraft();
+    setDraftSavedAt(savedDraft?.savedAt || null);
+    setFormData({
+      firstName: '',
+      middleName: '',
+      lastName: '',
+      extName: '',
+      idNumber: '',
+      userType: 'Faculty',
+      department: departments[0] || 'BSIT',
+      office: '',
+      specialization: 'Electrical & HVAC',
+      gender: 'Male',
+      gmail: '',
+      contactNumber: '',
+      ...(savedDraft?.data || {}),
+      password: ''
+    });
     onClose();
   };
 
@@ -669,7 +702,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
       isOpen={isOpen}
       onClose={handleResetAndClose}
       onBack={handleResetAndClose}
-      title={isAdmin ? "Super Admin — Register User Account" : "ISAT U Dumangas Account Registration"}
+      title={isAdmin ? "Add New User Account" : "Create Your Account"}
       maxWidth="680px"
     >
       {submitted ? (
@@ -690,10 +723,10 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
             </div>
 
             <h3 style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', marginBottom: '6px' }}>
-              User Account Registered &amp; Activated!
+              User Account Created!
             </h3>
             <p style={{ fontSize: '13.5px', color: '#64748b', margin: '0 auto 18px auto', maxWidth: '480px' }}>
-              The account for <strong>{formData.firstName} {formData.lastName}</strong> ({formData.gmail}) has been registered and activated. The user can sign in immediately with their credentials.
+              The account for <strong>{formData.firstName} {formData.lastName}</strong> ({formData.gmail}) is active. The user can sign in right away.
             </p>
 
             <div style={{
@@ -711,10 +744,10 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               </div>
               <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px', overflowWrap: 'anywhere' }}>
                 <div>• Name: <strong>{formData.firstName} {formData.middleName ? formData.middleName + ' ' : ''}{formData.lastName}{formData.extName ? ' ' + formData.extName : ''}</strong></div>
-                <div>• ID Number: <strong>{formData.idNumber}</strong></div>
+                <div>• Employee ID: <strong>{formData.idNumber}</strong></div>
                 <div>• Role: <strong>{formData.userType}</strong></div>
                 <div>• Email: <strong>{formData.gmail}</strong></div>
-                {formData.contactNumber && <div>• Contact: <strong>{formData.contactNumber}</strong></div>}
+                {formData.contactNumber && <div>• Mobile: <strong>{formData.contactNumber}</strong></div>}
                 <div>• Gender: <strong>{formData.gender}</strong></div>
                 {formData.userType === 'Faculty' ? (
                   <div>• Department: <strong>{formData.department}</strong></div>
@@ -723,7 +756,17 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 ) : formData.userType === 'Maintenance' ? (
                   <div>• Specialization: <strong>{formData.specialization || 'General Campus Facility'}</strong></div>
                 ) : null}
-                <div style={{ gridColumn: '1 / -1' }}>• Profile Photo: <strong style={{ color: '#059669' }}>Saved as User Avatar</strong></div>
+                {(formData.userType === 'Faculty' || formData.userType === 'Administrative Staff') && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    • Supervisor:{' '}
+                    {createdSupervisorName ? (
+                      <strong style={{ color: '#047857' }}>{createdSupervisorName}</strong>
+                    ) : (
+                      <strong style={{ color: '#b45309' }}>Not assigned yet (assign a head in Manage Offices)</strong>
+                    )}
+                  </div>
+                )}
+                <div style={{ gridColumn: '1 / -1' }}>• Profile Photo: <strong style={{ color: '#059669' }}>User can upload it later in Settings</strong></div>
               </div>
             </div>
 
@@ -733,7 +776,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               onClick={handleResetAndClose}
               style={{ minWidth: '220px', padding: '10px 24px', fontSize: '13.5px', fontWeight: '700' }}
             >
-              Done — Return to User Management
+              Done
             </button>
           </div>
         ) : (
@@ -753,7 +796,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
             </div>
 
             <h3 style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', marginBottom: '6px' }}>
-              Account Application Submitted!
+              Registration Submitted!
             </h3>
             <p style={{ fontSize: '13.5px', color: '#64748b', margin: '0 auto 18px auto', maxWidth: '480px' }}>
               Thank you for registering with the FixIT Campus Facility Management System.
@@ -786,13 +829,13 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               </div>
               <div>
                 <div style={{ fontSize: '13.5px', fontWeight: '700', color: '#92400e', marginBottom: '4px' }}>
-                  Pending Administrator Confirmation
+                  Waiting for Approval
                 </div>
                 <p style={{ fontSize: '12.5px', color: '#78350f', lineHeight: '1.5', margin: 0 }}>
-                  The PDAS Administrator reviews every account before it can be used. They will check your institutional ID and activate it.
+                  The PDAS Director will review your details and activate your account. You can sign in once it is approved.
                 </p>
                 <div style={{ fontSize: '11.5px', color: '#b45309', marginTop: '6px', fontWeight: '600' }}>
-                  Once approved you can sign in with {formData.gmail}.
+                  Once approved, sign in with {formData.gmail}.
                 </div>
               </div>
             </div>
@@ -808,21 +851,21 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               textAlign: 'left'
             }}>
               <div style={{ fontWeight: '700', color: '#001f9c', marginBottom: '8px', textTransform: 'uppercase', fontSize: '11px', letterSpacing: '0.04em' }}>
-                Registration Details Submitted:
+                Your Registration Details:
               </div>
               <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 16px', overflowWrap: 'anywhere' }}>
                 <div>• Name: <strong>{formData.firstName} {formData.middleName ? formData.middleName + ' ' : ''}{formData.lastName}{formData.extName ? ' ' + formData.extName : ''}</strong></div>
-                <div>• ID Number: <strong>{formData.idNumber}</strong></div>
+                <div>• Employee ID: <strong>{formData.idNumber}</strong></div>
                 <div>• Role: <strong>{formData.userType}</strong></div>
                 <div>• Email: <strong>{formData.gmail}</strong></div>
-                {formData.contactNumber && <div>• Contact: <strong>{formData.contactNumber}</strong></div>}
+                {formData.contactNumber && <div>• Mobile: <strong>{formData.contactNumber}</strong></div>}
                 <div>• Gender: <strong>{formData.gender}</strong></div>
                 {formData.userType === 'Faculty' ? (
                   <div>• Department: <strong>{formData.department}</strong></div>
                 ) : (
                   <div>• Office: <strong>{formData.office}</strong></div>
                 )}
-                <div style={{ gridColumn: '1 / -1' }}>• Profile Photo: <strong style={{ color: '#059669' }}>Uploaded for user profile</strong></div>
+                <div style={{ gridColumn: '1 / -1' }}>• Profile Photo: <strong style={{ color: '#059669' }}>Can be uploaded after activation in Settings</strong></div>
               </div>
             </div>
 
@@ -840,11 +883,11 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 fontWeight: '700', color: '#001f9c', marginBottom: '4px',
                 textTransform: 'uppercase', fontSize: '11px', letterSpacing: '0.04em'
               }}>
-                Check application status
+                Check Registration Status
               </div>
               <p style={{ fontSize: '12.5px', color: '#64748b', margin: '0 0 10px', lineHeight: 1.5 }}>
-                Come back any time with the address you registered here and you will see whether the
-                account has been approved, is still under review, or was not approved and why.
+                Enter the email address you used to register to see whether your account is approved,
+                still under review, or not approved.
               </p>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input
@@ -883,7 +926,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               onClick={handleResetAndClose}
               style={{ minWidth: '220px', padding: '10px 24px', fontSize: '13.5px', fontWeight: '700' }}
             >
-              Understood — Return to Sign In
+              Back to Sign In
             </button>
           </div>
         )
@@ -891,9 +934,40 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
         <form onSubmit={handleSubmit}>
           <p style={{ fontSize: '13px', color: '#64748b', marginBottom: '16px' }}>
             {isAdmin
-              ? 'Super Administrator Provisioning: Register and immediately activate campus user accounts.'
-              : 'Register to file facility requests. PDAS reviews each submission.'}
+              ? 'Add a new user account. It will be active right away.'
+              : 'Create an account to submit facility requests. The PDAS office will review your registration.'}
           </p>
+
+          {draftSavedAt && (
+            <div style={{
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              color: '#1e40af',
+              padding: '9px 12px',
+              borderRadius: '8px',
+              fontSize: '12px',
+              fontWeight: '600',
+              marginBottom: '14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px'
+            }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Save size={14} />
+                Draft auto-saved ({new Date(draftSavedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}). Passwords are not saved in drafts.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleDiscardDraft}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '3px 9px', fontSize: '11.5px' }}
+              >
+                <Trash2 size={12} /> Clear draft
+              </button>
+            </div>
+          )}
 
           {error && (
             <div style={{
@@ -951,7 +1025,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
             </div>
 
             <div className="form-group">
-              <label className="form-label">Ext. Name</label>
+              <label className="form-label">Suffix</label>
               <input
                 type="text"
                 className="form-input"
@@ -965,7 +1039,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           {/* 2. Classification & Gender */}
           <div className="form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '14px' }}>
             <div className="form-group">
-              <label className="form-label">Account Classification *</label>
+              <label className="form-label">Account Type *</label>
               <select
                 className="form-select"
                 value={formData.userType}
@@ -982,8 +1056,8 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               >
                 <option value="Faculty">Faculty Member</option>
                 <option value="Administrative Staff">Administrative Staff</option>
-                {isAdmin && <option value="Maintenance">Maintenance Personnel / Technician</option>}
-                {isAdmin && <option value="Campus Admin">Campus Admin / Executive Approver</option>}
+                {isAdmin && <option value="Maintenance">Maintenance / Technician</option>}
+                {isAdmin && <option value="Campus Admin">Campus Administrator</option>}
               </select>
             </div>
 
@@ -1006,7 +1080,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           {formData.userType === 'Faculty' ? (
             <div className="form-group">
               <label className="form-label">
-                Academic Department *
+                Department / College *
               </label>
               <select
                 className="form-select"
@@ -1018,11 +1092,23 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                   <option key={dept} value={dept}>{dept}</option>
                 ))}
               </select>
+              {isAdmin && (
+                <div style={{
+                  marginTop: '6px',
+                  fontSize: '12px',
+                  color: matchedOrgUnit?.supervisorName ? '#047857' : '#b45309',
+                  fontWeight: '600'
+                }}>
+                  {matchedOrgUnit?.supervisorName
+                    ? `Supervisor: ${matchedOrgUnit.supervisorName} — automatically set as the Program Head of ${matchedOrgUnit.name}.`
+                    : 'No supervisor is assigned to this department yet. Assign a department head in Manage Offices so this user can submit requests.'}
+                </div>
+              )}
             </div>
           ) : formData.userType === 'Administrative Staff' ? (
             <div className="form-group">
               <label className="form-label">
-                Administrative Office *
+                Office *
               </label>
               <SearchableOfficeSelect
                 value={formData.office}
@@ -1031,29 +1117,23 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 placeholder="Search office or type office name..."
                 required
               />
+              {isAdmin && formData.office.trim() && (
+                <div style={{
+                  marginTop: '6px',
+                  fontSize: '12px',
+                  color: matchedOrgUnit?.supervisorName ? '#047857' : '#b45309',
+                  fontWeight: '600'
+                }}>
+                  {matchedOrgUnit?.supervisorName
+                    ? `Supervisor: ${matchedOrgUnit.supervisorName} — automatically set as the Head of ${matchedOrgUnit.name}.`
+                    : 'No supervisor is assigned to this office yet. Assign an office head in Manage Offices so this user can submit requests.'}
+                </div>
+              )}
             </div>
-          ) : formData.userType === 'Maintenance' ? (
+          ) : formData.userType === 'Maintenance' ? null : (
             <div className="form-group">
               <label className="form-label">
-                Trade Specialization *
-              </label>
-              <select
-                className="form-select"
-                value={formData.specialization || 'General Campus Facility'}
-                onChange={(e) => setFormData({ ...formData, specialization: e.target.value })}
-                required
-              >
-                <option value="Electrical & HVAC">Electrical &amp; HVAC Systems</option>
-                <option value="Plumbing & Drainage">Plumbing &amp; Water Systems</option>
-                <option value="Carpentry & Masonry">Carpentry &amp; Structural Masonry</option>
-                <option value="Network & IT Infrastructure">Network &amp; IT Hardware</option>
-                <option value="General Campus Facility">General Campus Maintenance</option>
-              </select>
-            </div>
-          ) : (
-            <div className="form-group">
-              <label className="form-label">
-                Office / Assignment
+                Office
               </label>
               <SearchableOfficeSelect
                 value={formData.office}
@@ -1067,7 +1147,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           {/* 5. ID Number & Email */}
           <div className="form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '14px' }}>
             <div className="form-group">
-              <label className="form-label">ID Number *</label>
+              <label className="form-label">Employee ID Number *</label>
               <input
                 type="text"
                 className="form-input"
@@ -1079,7 +1159,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
             </div>
 
             <div className="form-group">
-              <label className="form-label">Email *</label>
+              <label className="form-label">Email Address *</label>
               <input
                 type="email"
                 className="form-input"
@@ -1092,19 +1172,21 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
           </div>
 
           <div className="form-group">
-            <label className="form-label">Contact Number *</label>
+            <label className="form-label">Mobile Number *</label>
             <input
               type="tel"
+              inputMode="numeric"
+              maxLength={11}
               className="form-input"
-              placeholder="e.g. 09123456789"
+              placeholder="09123456789"
               value={formData.contactNumber}
-              onChange={(e) => setFormData({ ...formData, contactNumber: e.target.value })}
+              onChange={(e) => setFormData({ ...formData, contactNumber: sanitizePhoneInput(e.target.value) })}
               required
             />
           </div>
 
           <div className="form-group">
-            <label className="form-label">Create Password *</label>
+            <label className="form-label">Password *</label>
             <div className="input-with-icon-wrapper">
               <input
                 type={showPassword ? 'text' : 'password'}
@@ -1124,30 +1206,15 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
             </div>
-            {/* Live mirror of passwordError() in backend/src/routes/authRoutes.js.
-                The rules were enforced server-side only, so an applicant could
-                submit a "valid-looking" form and get bounced by wording they had
-                never been shown. */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px 16px', marginTop: '7px' }}>
-              {[
-                { ok: formData.password.length >= 8, label: 'At least 8 characters' },
-                { ok: /[A-Za-z]/.test(formData.password), label: 'Contains a letter' },
-                { ok: /[0-9]/.test(formData.password), label: 'Contains a number' }
-              ].map((rule) => (
-                <span
-                  key={rule.label}
-                  style={{
-                    display: 'inline-flex', alignItems: 'center', gap: '5px',
-                    fontSize: '11.5px',
-                    fontWeight: rule.ok ? '700' : '500',
-                    color: rule.ok ? '#059669' : '#94a3b8'
-                  }}
-                >
-                  <CheckCircle2 size={13} />
-                  {rule.label}
-                </span>
-              ))}
-            </div>
+            <PasswordStrengthPanel
+              password={formData.password}
+              context={{
+                firstName: formData.firstName,
+                lastName: formData.lastName,
+                email: formData.gmail,
+                idNumber: formData.idNumber,
+              }}
+            />
           </div>
 
           {/* Confirm Password */}
@@ -1171,67 +1238,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px 16px', marginTop: '7px' }}>
-              <span
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '5px',
-                  fontSize: '11.5px',
-                  fontWeight: (confirmPassword && confirmPassword === formData.password) ? '700' : '500',
-                  color: (confirmPassword && confirmPassword === formData.password) ? '#059669' : '#94a3b8'
-                }}
-              >
-                <CheckCircle2 size={13} />
-                Passwords match
-              </span>
-            </div>
-          </div>
-
-          {/* 6. Profile Photo */}
-          <div className="form-group">
-            <label className="form-label">
-              Profile Photo *
-            </label>
-            <ProfilePhotoPicker
-              value={idPreview || ''}
-              fileName={idFile?.name || ''}
-              onSelect={handlePhotoFile}
-              onRemove={() => {
-                setIdFile(null);
-                setIdPreview(null);
-                setError('');
-              }}
-              onError={setError}
-              disabled={isSubmitting}
-              hint="PNG, JPG or JPEG (max 10MB). You can take a photo with your camera or upload one from this device."
-            />
-          </div>
-
-          {/* 7. Data Privacy Act consent (RA 10173) */}
-          <div style={{
-            display: 'flex',
-            gap: '10px',
-            alignItems: 'flex-start',
-            marginTop: '16px',
-            padding: '14px 16px',
-            background: 'var(--bg-sunken)',
-            border: '1px solid #cbd5e1',
-            borderRadius: '10px'
-          }}>
-            <input
-              type="checkbox"
-              id="reg-consent"
-              checked={consentGiven}
-              onChange={(e) => setConsentGiven(e.target.checked)}
-              style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: '#001f9c', flexShrink: 0 }}
-            />
-            <label htmlFor="reg-consent" style={{ fontSize: '12.5px', color: '#334155', lineHeight: '1.55', cursor: 'pointer' }}>
-              <span style={{ fontWeight: '700', display: 'block', marginBottom: '3px', color: '#0f172a' }}>
-                {isAdmin ? 'Super Administrator Provisioning Authorization *' : 'Data Privacy Notice (RA 10173) *'}
-              </span>
-              {isAdmin
-                ? 'I certify as Super Administrator that this user profile, ID number, and profile photo are verified and authorized for immediate account activation in FixIT.'
-                : 'I consent to the collection and processing of the personal information in this application — my name, ID number, contact details, and profile photo — for identity verification and account administration by the PDAS Administrator of ISAT U Dumangas. The information is used only for those purposes and is not shared outside the institution.'}
-            </label>
+            <PasswordMatchHint password={formData.password} confirmPassword={confirmPassword} />
           </div>
 
           <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
@@ -1245,7 +1252,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
               </button>
             )}
 
-            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', marginLeft: 'auto' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', gap: '10px', marginLeft: 'auto', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1259,7 +1266,7 @@ export const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, isAdmin = fals
                 disabled={isSubmitting}
               >
                 {isSubmitting ? <Spinner size={16} color="#ffffff" /> : <UserPlus size={16} />}
-                {isSubmitting ? (isAdmin ? 'Registering User…' : 'Submitting…') : (isAdmin ? 'Register & Activate User' : 'Submit Application')}
+                {isSubmitting ? (isAdmin ? 'Creating User…' : 'Submitting…') : (isAdmin ? 'Create User' : 'Submit Registration')}
               </button>
             </div>
           </div>

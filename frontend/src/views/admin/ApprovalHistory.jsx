@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search, CheckCircle2, XCircle, ShieldCheck, Download, History, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, XCircle, ShieldCheck, Download, History, AlertTriangle } from 'lucide-react';
 import { useData, toLocalISODate } from '../../context/DataContext';
 import { apiGetAuditLog } from '../../backend/api';
 import { Modal } from '../../components/common/Modal';
+import { PageHeader } from '../../components/common/PageHeader';
+import { ListSearchField } from '../../components/common/ListSearchField';
+import { Pagination } from '../../components/ui/Pagination';
 
 /* ---------------------------------------------------------------------------
    Approval decisions only — who approved, returned or rejected each request,
@@ -46,8 +49,8 @@ const mapAuditRow = (row) => ({
   actionBy: row.actor_name ? `${row.actor_name} (${row.actor_role || 'user'})` : 'System',
   timestamp: row.created_at
     ? new Date(row.created_at).toLocaleString('en-US', {
-        month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
-      })
+      month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
+    })
     : '',
   remarks: row.details || row.action || '',
   // Kept for the CSV and the search box: the raw action code is the most
@@ -55,22 +58,21 @@ const mapAuditRow = (row) => ({
   rawAction: row.action || ''
 });
 
-export const ApprovalHistory = () => {
-  const { ticketSearch, setTicketSearch } = useData();
+export const ApprovalHistory = ({ onBack, backLabel }) => {
+  const { ticketSearch } = useData();
   const [rows, setRows] = useState(null);
   const [loadError, setLoadError] = useState('');
-  const [localSearch, setLocalSearch] = useState('');
   const [actionFilter, setActionFilter] = useState('all');
   // The audit log is an official decision record, so the download is gated
   // behind an explicit confirmation rather than firing on a stray click.
   const [isExportConfirmOpen, setIsExportConfirmOpen] = useState(false);
 
-  // Sync search query between top navbar and in-page search input
+  const [localSearch, setLocalSearch] = useState('');
   const searchTerm = localSearch || ticketSearch || '';
-  const handleSearchChange = (val) => {
-    setLocalSearch(val);
-    if (setTicketSearch) setTicketSearch(val);
-  };
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  useEffect(() => { setPage(1); }, [searchTerm, actionFilter]);
 
   useEffect(() => {
     let live = true;
@@ -124,7 +126,7 @@ export const ApprovalHistory = () => {
   // One builder feeds both the on-screen preview and the download, so the file
   // can never drift from what was actually shown before it was saved.
   const buildCsvLines = () => {
-    const headers = ['Approval ID', 'Tracking Number', 'Decision', 'Approver', 'Timestamp', 'Remarks'];
+    const headers = ['Approval ID', 'Tracking Number', 'Decision', 'Authorized By', 'Timestamp', 'Remarks'];
     const csvRows = filteredHistory.map(h => [
       h.id || '',
       h.controlNo || '',
@@ -154,7 +156,7 @@ export const ApprovalHistory = () => {
       return (
         <span className="badge status-completed">
           <CheckCircle2 size={12} />
-          Authorized
+          Approved
         </span>
       );
     }
@@ -176,21 +178,23 @@ export const ApprovalHistory = () => {
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Approval History</h1>
-          <p className="page-subtitle">Official approval and rejection decisions, timestamps, and authorization remarks</p>
-        </div>
-
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => setIsExportConfirmOpen(true)}
-        >
-          <Download size={15} />
-          Export Decisions (CSV)
-        </button>
-      </div>
+      <PageHeader
+        breadcrumbs={['Approvals', 'Approval History']}
+        title="Approval History"
+        description="Official approval and rejection decisions, timestamps, and authorization remarks"
+        onBack={onBack}
+        backLabel={backLabel}
+        action={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setIsExportConfirmOpen(true)}
+          >
+            <Download size={15} />
+            Export Decisions (CSV)
+          </button>
+        }
+      />
 
       {loadError && (
         <div style={{
@@ -207,17 +211,13 @@ export const ApprovalHistory = () => {
       )}
 
       <div className="filter-bar">
-        <div className="search-input-wrapper">
-          <Search size={16} className="search-input-icon" />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search by tracking number, remark, or approver..."
-            value={searchTerm}
-            onChange={(e) => handleSearchChange(e.target.value)}
-          />
-        </div>
-
+        <ListSearchField
+          value={localSearch}
+          onChange={setLocalSearch}
+          placeholder="Search tracking no., reviewer, remarks…"
+          ariaLabel="Search approval history"
+          style={{ flex: '1 1 240px', maxWidth: '360px' }}
+        />
         <select
           className="select-filter"
           value={actionFilter}
@@ -250,7 +250,9 @@ export const ApprovalHistory = () => {
                   </td>
                 </tr>
               ) : (
-                filteredHistory.map(log => (
+                filteredHistory
+                  .slice((Math.min(page, Math.max(1, Math.ceil(filteredHistory.length / pageSize))) - 1) * pageSize, Math.min(page, Math.max(1, Math.ceil(filteredHistory.length / pageSize))) * pageSize)
+                  .map(log => (
                   <tr key={log.id ?? `${log.timestamp}-${log.actionBy}`}>
                     <td data-label="Log ID" style={{ fontWeight: '700', color: '#64748b' }}>
                       {log.id ?? '—'}
@@ -279,12 +281,25 @@ export const ApprovalHistory = () => {
             </tbody>
           </table>
         </div>
+        {filteredHistory.length > 0 && (
+          <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+            <Pagination
+              page={Math.min(page, Math.max(1, Math.ceil(filteredHistory.length / pageSize)))}
+              totalPages={Math.max(1, Math.ceil(filteredHistory.length / pageSize))}
+              onPageChange={setPage}
+              pageSize={pageSize}
+              onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+              total={filteredHistory.length}
+              itemLabel="records"
+            />
+          </div>
+        )}
       </div>
 
       <Modal
         isOpen={isExportConfirmOpen}
         onClose={() => setIsExportConfirmOpen(false)}
-        title="Export audit log — preview"
+        title="Export Approval History"
         maxWidth="820px"
         footer={(
           <>
@@ -311,9 +326,7 @@ export const ApprovalHistory = () => {
         )}
       >
         <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.6, margin: '0 0 14px' }}>
-          This is exactly what will be written to{' '}
-          <strong style={{ color: '#0f172a' }}>{exportFileName}</strong>. Nothing on the server
-          is changed — a copy is saved to your device.
+          Preview of the first {PREVIEW_ROWS} rows for <strong style={{ color: '#0f172a' }}>{exportFileName}</strong>.
         </p>
 
         {filteredHistory.length === 0 ? (

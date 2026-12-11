@@ -62,7 +62,7 @@ export const TimeGreeting = ({ role = 'User', name = '' }) => {
         marginBottom: '6px'
       }}
     >
-      {getGreeting(currentTime.getHours())}, {role}{name ? `, ${name}` : ''}!
+      {getGreeting(currentTime.getHours())}, {name || role}
     </div>
   );
 };

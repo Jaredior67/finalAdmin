@@ -18,6 +18,8 @@ const root = path.resolve(import.meta.dirname, '..', '..');
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
 
 const jobRequests = read('frontend', 'src', 'views', 'admin', 'JobRequests.jsx');
+const jobRequestReviewModal = read('frontend', 'src', 'components', 'admin', 'JobRequestReviewModal.jsx');
+const executiveDashboard = read('frontend', 'src', 'views', 'admin', 'ExecutiveDashboard.jsx');
 const campusAdmin = read('frontend', 'src', 'views', 'campusAdmin', 'CampusAdminDashboard.jsx');
 const dataContext = read('frontend', 'src', 'context', 'DataContext.jsx');
 const requisitionRoutes = read('backend', 'src', 'routes', 'requisitionRoutes.js');
@@ -47,9 +49,15 @@ function undeclaredSetters(src) {
 }
 
 test('every setter the review modal calls is declared in the same file', () => {
-  const missing = undeclaredSetters(jobRequests);
-  assert.deepEqual(missing, [],
-    `called but never declared — each throws a ReferenceError when its code path runs: ${missing.join(', ')}`);
+  for (const [label, src] of [
+    ['JobRequests.jsx', jobRequests],
+    ['JobRequestReviewModal.jsx', jobRequestReviewModal],
+    ['ExecutiveDashboard.jsx', executiveDashboard],
+  ]) {
+    const missing = undeclaredSetters(src);
+    assert.deepEqual(missing, [],
+      `${label}: called but never declared — each throws a ReferenceError when its code path runs: ${missing.join(', ')}`);
+  }
 });
 
 test('the same check passes on the approver dashboard', () => {
@@ -126,7 +134,7 @@ test('a failed write is never reported as a success', () => {
 });
 
 test('the review modal offers only transitions the policy allows', () => {
-  const src = code(jobRequests);
+  const src = code(jobRequestReviewModal);
   // A free status dropdown stood in for this: it offered every status at every
   // stage, and the server refused most of them.
   assert.ok(!/<label[^>]*>\s*Workflow Status/.test(src),
@@ -147,12 +155,12 @@ test('the review modal offers only transitions the policy allows', () => {
 });
 
 test('the assignment select offers account ids, not display strings', () => {
-  const src = code(jobRequests);
+  const src = code(jobRequestReviewModal);
   // assigned_to is a foreign key and canViewTicket matches on it, so sending
   // "Juan Cruz (Electrical)" left the work order invisible to its own assignee.
   assert.ok(
-    /value=\{String\(t\.id\)\}/.test(src),
-    'the technician <option> value must be the account id'
+    /value(?:=\{|: )String\(t\.id\)/.test(src),
+    'the technician option value must be the account id'
   );
   assert.ok(
     !/value=\{`\$\{name\} \(\$\{spec\}\)`\}/.test(src),
@@ -233,29 +241,39 @@ test('the final decision tells the approver where it went', () => {
 });
 
 test('the review form renders and the modal is reachable', () => {
-  const src = code(jobRequests);
+  const jrSrc = code(jobRequests);
+  const modalSrc = code(jobRequestReviewModal);
+  const dashSrc = code(executiveDashboard);
   // The requirement: clicking Review shows the automated form, with a decision
   // to make on it.
-  assert.ok(/Review &amp; Assign|Review & Assign/.test(jobRequests), 'the Review button is gone');
+  assert.ok(/View &amp; Assign|View & Assign/.test(jobRequests), 'the View button is gone');
   assert.ok(
-    /<JobRequestPrintSheet/.test(src),
+    /<JobRequestPrintSheet/.test(modalSrc),
     'the QF-PDAS-DC-01 form does not render in the review modal'
   );
-  assert.ok(/isOpen=\{isModalOpen\}/.test(src), 'the modal is not bound to its open flag');
+  assert.ok(/<JobRequestReviewModal/.test(jrSrc), 'JobRequests does not render JobRequestReviewModal');
+  assert.ok(/<JobRequestReviewModal/.test(dashSrc), 'ExecutiveDashboard does not render JobRequestReviewModal');
+  assert.ok(/req=\{selectedReq\}/.test(jrSrc), 'JobRequests modal is not bound to selectedReq');
+  assert.ok(/req=\{selectedReq\}/.test(dashSrc), 'ExecutiveDashboard modal is not bound to selectedReq');
+  assert.ok(/isOpen=\{Boolean\(selectedReq\)\}/.test(modalSrc), 'the modal is not bound to its open flag');
   assert.ok(
-    /onClick=\{\(\) => handleOpenDetail\(req\)\}/.test(src),
+    /onClick=\{\(\) => handleOpenDetail\(req\)\}/.test(jrSrc),
     'the Review button does not open the modal'
   );
   assert.ok(
-    /setIsModalOpen\(true\)/.test(functionBody(jobRequests, 'handleOpenDetail') || ''),
+    /setSelectedReq\(req\)/.test(functionBody(jobRequests, 'handleOpenDetail') || ''),
     'handleOpenDetail does not open the modal'
+  );
+  assert.ok(
+    /setSelectedReq\(req\)/.test(functionBody(executiveDashboard, 'handleOpenDetail') || ''),
+    'ExecutiveDashboard handleOpenDetail does not open the modal in place'
   );
 });
 
 test('the actions in the footer and the decision panel come from one place', () => {
   // If the footer and the panel each built their own button list they would
   // disagree, and the admin would see two different sets of what is possible.
-  const src = code(jobRequests);
+  const src = code(jobRequestReviewModal);
   assert.ok(
     /stage\.actions\.map\(/.test(src),
     'the modal footer does not render the stage actions'
@@ -276,7 +294,7 @@ test('the stage is computed after the handlers its actions name', () => {
      fault only appears on the click that opens the modal, looking exactly like
      a broken button. Textual order is what catches that; `declaredNames` alone
      reports every one of them as fine. */
-  const src = code(jobRequests);
+  const src = code(jobRequestReviewModal);
   const at = src.indexOf('const stage = stageFor(');
   assert.ok(at > -1, 'the stage is no longer computed in one place');
 

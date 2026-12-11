@@ -4,195 +4,11 @@ import { Html5Qrcode } from 'html5-qrcode';
 import jsQR from 'jsqr';
 import { Modal } from './Modal';
 import { useData } from '../../context/DataContext';
+import { apiResolveCampusQr } from '../../backend/api';
 import { resolveLocationFromQr } from '../../utils/qrLocationResolver';
+import { CAMPUS_ROOM_QR_PRESETS } from '../../utils/campusRoomQrPresets';
 
-export const CAMPUS_ROOM_QR_PRESETS = [
-  // 1. Administration Building
-  {
-    qrCodeRef: 'ISATU-ADM-ADMIN-OFFICE',
-    building: 'Administration Building',
-    floor: '2nd Floor',
-    room: 'Office of the Campus Administrator',
-    codeLabel: 'ADM-ADMIN'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-PDAS',
-    building: 'Administration Building',
-    floor: 'Ground Floor',
-    room: 'Planning Development and Auxiliary Services Office',
-    codeLabel: 'ADM-PDAS'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-HRMO',
-    building: 'Administration Building',
-    floor: 'Ground Floor',
-    room: 'Human Resource Management Office (HRMO)',
-    codeLabel: 'ADM-HRMO'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-CASHIER',
-    building: 'Administration Building',
-    floor: 'Ground Floor',
-    room: "Cashier's Office",
-    codeLabel: 'ADM-CASHIER'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-REGISTRAR',
-    building: 'Administration Building',
-    floor: 'Ground Floor',
-    room: 'Office of the Registrar and Admission',
-    codeLabel: 'ADM-REG'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-INSTRUCTION',
-    building: 'Administration Building',
-    floor: '2nd Floor',
-    room: 'Office of Instruction',
-    codeLabel: 'ADM-INST'
-  },
-  {
-    qrCodeRef: 'ISATU-ADM-RESEARCH-OFFICE',
-    building: 'Administration Building',
-    floor: '2nd Floor',
-    room: 'Research Office',
-    codeLabel: 'ADM-RESEARCH'
-  },
-
-  // 2. Technology Building
-  {
-    qrCodeRef: 'ISATU-TECH-MIS',
-    building: 'Technology Building',
-    floor: 'Ground Floor',
-    room: 'Office of the Management Information System (MIS)',
-    codeLabel: 'TECH-MIS'
-  },
-  {
-    qrCodeRef: 'ISATU-TECH-BSIT',
-    building: 'Technology Building',
-    floor: 'Ground Floor',
-    room: 'Office of the BSIT Coordinator',
-    codeLabel: 'TECH-BSIT'
-  },
-  {
-    qrCodeRef: 'ISATU-TECH-COMPLAB-1',
-    building: 'Technology Building',
-    floor: 'Ground Floor',
-    room: 'Computer Laboratory 1',
-    codeLabel: 'TECH-LAB1'
-  },
-  {
-    qrCodeRef: 'ISATU-TECH-DRAFTING',
-    building: 'Technology Building',
-    floor: '3rd Floor',
-    room: 'Drafting & CAD Technology Room',
-    codeLabel: 'TECH-CAD'
-  },
-
-  // 3. Science Building
-  {
-    qrCodeRef: 'ISATU-SCI-CHEMLAB',
-    building: 'Science Building',
-    floor: 'Ground Floor',
-    room: 'Chemistry & Biology Laboratory',
-    codeLabel: 'SCI-CHEM'
-  },
-  {
-    qrCodeRef: 'ISATU-SCI-BSE',
-    building: 'Science Building',
-    floor: 'Ground Floor',
-    room: 'Office of the BSE Coordinator',
-    codeLabel: 'SCI-BSE'
-  },
-
-  // 4. HRT Rooms
-  {
-    qrCodeRef: 'ISATU-HRT-BSHM',
-    building: 'HRT Rooms',
-    floor: 'Ground Floor',
-    room: 'Office of the BSHM Coordinator',
-    codeLabel: 'HRT-BSHM'
-  },
-  {
-    qrCodeRef: 'ISATU-HRT-KITCHEN',
-    building: 'HRT Rooms',
-    floor: 'Ground Floor',
-    room: 'Commercial Kitchen & Food Laboratory',
-    codeLabel: 'HRT-KTCHN'
-  },
-
-  // 5. Multi-purpose Hall
-  {
-    qrCodeRef: 'ISATU-MPH-SPORTS',
-    building: 'Multi-purpose Hall',
-    floor: 'Main Hall',
-    room: 'Sports Coordinator Office',
-    codeLabel: 'MPH-SPORTS'
-  },
-  {
-    qrCodeRef: 'ISATU-MPH-MAIN',
-    building: 'Multi-purpose Hall',
-    floor: 'Main Hall',
-    room: 'Main Gymnasium & Auditorium Stage',
-    codeLabel: 'MPH-MAIN'
-  },
-
-  // 6. Student Center
-  {
-    qrCodeRef: 'ISATU-SC-OSAS',
-    building: 'Student Center',
-    floor: 'Ground Floor',
-    room: 'Office of Student Affairs and Services (OSAS)',
-    codeLabel: 'SC-OSAS'
-  },
-  {
-    qrCodeRef: 'ISATU-SC-CLINIC',
-    building: 'Student Center',
-    floor: 'Ground Floor',
-    room: 'Medical/Dental Clinic',
-    codeLabel: 'SC-CLINIC'
-  },
-  {
-    qrCodeRef: 'ISATU-SC-REPUBLIC',
-    building: 'Student Center',
-    floor: 'Ground Floor',
-    room: 'Office of the Student Republic',
-    codeLabel: 'SC-REPUBLIC'
-  },
-
-  // 7. Library
-  {
-    qrCodeRef: 'ISATU-LIB-OFFICE',
-    building: 'Library',
-    floor: '1st Floor',
-    room: "Librarian's Office",
-    codeLabel: 'LIB-OFFICE'
-  },
-  {
-    qrCodeRef: 'ISATU-LIB-READING',
-    building: 'Library',
-    floor: '1st Floor',
-    room: 'General Reference & Reading Hall',
-    codeLabel: 'LIB-READ'
-  },
-
-  // 8. Canteen
-  {
-    qrCodeRef: 'ISATU-CAN-MAIN',
-    building: 'Canteen',
-    floor: 'Ground Floor',
-    room: 'Main Canteen Dining & Food Stall Area',
-    codeLabel: 'CANTEEN'
-  },
-
-  // 9. GuardHouse
-  {
-    qrCodeRef: 'ISATU-GH-MAIN',
-    building: 'GuardHouse',
-    floor: 'Ground Floor',
-    room: 'Main Campus Gate Security Post & CCTV Desk',
-    codeLabel: 'GUARD'
-  }
-];
+export { CAMPUS_ROOM_QR_PRESETS };
 
 // Audio beep synthesizer
 const playScanChime = () => {
@@ -375,6 +191,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
   const cameraOpRef = useRef(null);
   // Stable ref for the scan-success handler to avoid stale closures inside html5-qrcode
   const handleScanSuccessRef = useRef(null);
+  const resolveScanLockRef = useRef(false);
 
   const activePresets = useMemo(() => {
     /* Merge the seeded campus presets with the admin's registry. The registry
@@ -388,6 +205,8 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
       const ref = loc?.qrCodeRef || loc?.qr_code;
       if (!ref) return;
       map.set(ref, {
+        id: loc.id,
+        locationId: /^\d+$/.test(String(loc.id ?? '')) ? Number(loc.id) : null,
         qrCodeRef: ref,
         building: loc.building,
         floor: loc.floor,
@@ -495,15 +314,22 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
     );
     if (hitByRoomName) return hitByRoomName;
 
-    // 7. Generic fallback with scanned text
-    return {
-      qrCodeRef: `ISATU-${text.replace(/\s+/g, '-').slice(0, 12).toUpperCase()}`,
-      building: 'Administration Building',
-      floor: 'Ground Floor',
-      room: text,
-      codeLabel: 'SCANNED-ROOM'
-    };
+    return null;
   }, [activePresets, campusLocations]);
+
+  // Async scan resolver: checks local registry first, then queries live MySQL
+  // /api/lookups/qr/:code so newly generated room tags always resolve cleanly.
+  // Returns null for unidentified / non-campus QR codes so the UI can show an error.
+  const resolveScannedPayload = useCallback(async (rawText) => {
+    if (!rawText) return null;
+    const localMatch = parseQrText(rawText);
+    if (localMatch) return localMatch;
+
+    const remoteMatch = await apiResolveCampusQr(rawText);
+    if (remoteMatch) return remoteMatch;
+
+    return null;
+  }, [parseQrText]);
 
   // Stop camera — serialized so start/stop never race
   const stopCamera = useCallback(async () => {
@@ -640,8 +466,23 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
           cameraSource,
           config,
           (decodedText) => {
-            const parsed = parseQrText(decodedText);
-            if (parsed) handleScanSuccessRef.current?.(parsed);
+            if (resolveScanLockRef.current) return;
+            resolveScanLockRef.current = true;
+            resolveScannedPayload(decodedText)
+              .then((parsed) => {
+                if (parsed) {
+                  handleScanSuccessRef.current?.(parsed);
+                } else {
+                  stopCamera();
+                  setCameraError({
+                    type: 'invalid_qr',
+                    message: 'This QR code is not recognized as a campus room tag. Please scan an official ISAT U PDAS room QR sticker, or select your room from the list.'
+                  });
+                }
+              })
+              .finally(() => {
+                resolveScanLockRef.current = false;
+              });
           },
           () => { /* ignore per-frame non-match */ }
         );
@@ -653,8 +494,23 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
             { facingMode: { ideal: isMobileDevice ? 'environment' : 'user' } },
             config,
             (decodedText) => {
-              const parsed = parseQrText(decodedText);
-              if (parsed) handleScanSuccessRef.current?.(parsed);
+              if (resolveScanLockRef.current) return;
+              resolveScanLockRef.current = true;
+              resolveScannedPayload(decodedText)
+                .then((parsed) => {
+                  if (parsed) {
+                    handleScanSuccessRef.current?.(parsed);
+                  } else {
+                    stopCamera();
+                    setCameraError({
+                      type: 'invalid_qr',
+                      message: 'This QR code is not recognized as a campus room tag. Please scan an official ISAT U PDAS room QR sticker, or select your room from the list.'
+                    });
+                  }
+                })
+                .finally(() => {
+                  resolveScanLockRef.current = false;
+                });
             },
             () => {}
           );
@@ -719,7 +575,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
         setScanMode('presets');
       }
     }
-  }, [stopCamera, parseQrText]);
+  }, [stopCamera, resolveScannedPayload]);
 
   const handleSwitchCamera = useCallback(() => {
     if (cameras.length <= 1) return;
@@ -739,19 +595,33 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
 
     try {
       const decodedText = await decodeQrFromImageFile(file);
-      if (decodedText) {
-        const parsed = parseQrText(decodedText);
-        if (parsed) {
-          setIsProcessingFile(false);
-          handleScanSuccessRef.current?.(parsed);
-          return;
-        }
+      if (!decodedText) {
+        setIsProcessingFile(false);
+        setCameraError({
+          type: 'no_qr_found',
+          message: 'No QR code was detected in this photo. Please hold the camera closer with good lighting and try again.'
+        });
+        return;
       }
+
+      const parsed = await resolveScannedPayload(decodedText);
+      if (parsed) {
+        setIsProcessingFile(false);
+        handleScanSuccessRef.current?.(parsed);
+        return;
+      }
+
       setIsProcessingFile(false);
-      setCameraError('No valid QR code was detected in this photo. Please hold the camera closer or ensure adequate lighting, then try again.');
+      setCameraError({
+        type: 'invalid_qr',
+        message: 'This QR code is not recognized as a campus room tag. Please scan an official ISAT U PDAS room QR sticker, or select your room from the list.'
+      });
     } catch {
       setIsProcessingFile(false);
-      setCameraError('Could not process the photo. Please try again or select your room from the Room List.');
+      setCameraError({
+        type: 'general',
+        message: 'Could not process the photo. Please try again or select your room from the Room List.'
+      });
     }
   };
 
@@ -814,7 +684,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
         <div style={{ display: 'flex', gap: '6px', marginBottom: '14px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px' }}>
           <button
             type="button"
-            className={`btn btn-sm ${scanMode === 'camera' ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm ${scanMode === 'camera' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={switchToCamera}
             style={{ flex: '1 1 0', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', padding: '8px 4px', fontSize: '13px' }}
           >
@@ -822,7 +692,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${scanMode === 'presets' ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm ${scanMode === 'presets' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={switchToPresets}
             style={{ flex: '1 1 0', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', padding: '8px 4px', fontSize: '13px' }}
           >
@@ -830,7 +700,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${scanMode === 'file' ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm ${scanMode === 'file' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={() => { switchToFile(); fileInputRef.current?.click(); }}
             style={{ flex: '1 1 0', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', padding: '8px 4px', fontSize: '13px' }}
           >
@@ -977,21 +847,19 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                     <div style={{ maxWidth: '340px' }}>
                       <AlertCircle size={38} color="#fbbf24" style={{ marginBottom: '10px' }} />
                       <div style={{ fontSize: '15px', fontWeight: '800', color: '#fff', marginBottom: '6px' }}>
-                        Live Scanner Requires HTTPS
+                        Live video is not available here
                       </div>
                       <div style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.85)', lineHeight: 1.5, marginBottom: '16px' }}>
-                        Mobile browsers (Chrome / Safari) require a secure HTTPS connection to activate real-time camera video.
+                        Your phone only allows live camera video on a secure (HTTPS) connection. You can still scan right now: take a photo of the room's QR tag, or pick the room from the list.
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center', width: '100%' }}>
                         <button
                           type="button"
                           className="btn btn-primary"
-                          onClick={() => {
-                            window.location.href = window.location.href.replace('http:', 'https:');
-                          }}
-                          style={{ width: '100%', maxWidth: '280px', padding: '10px 16px', fontSize: '13px', fontWeight: '700', borderRadius: '8px' }}
+                          onClick={() => mobileCameraInputRef.current?.click()}
+                          style={{ width: '100%', maxWidth: '280px', padding: '10px 16px', fontSize: '13px', fontWeight: '700', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                         >
-                          Switch to HTTPS (Enable Live Camera)
+                          <Camera size={15} /> Take Photo of QR Tag
                         </button>
                         <button
                           type="button"
@@ -1008,7 +876,11 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                       <AlertCircle size={36} color="#f87171" style={{ marginBottom: '8px' }} />
                       
                       <div style={{ fontSize: '15px', fontWeight: '800', color: '#fff', marginBottom: '4px' }}>
-                        {cameraError.type === 'permission_denied'
+                        {cameraError.type === 'invalid_qr'
+                          ? 'Unidentified QR Code'
+                          : cameraError.type === 'no_qr_found'
+                          ? 'No QR Code Found'
+                          : cameraError.type === 'permission_denied'
                           ? 'Camera Access is Blocked'
                           : cameraError.type === 'no_camera'
                           ? 'No Camera Detected'
@@ -1035,9 +907,9 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                           marginBottom: '14px'
                         }}>
                           <div style={{ fontWeight: 700, color: '#93c5fd', marginBottom: '3px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <span>💡 To enable camera in your browser:</span>
+                            <span>To enable camera in your browser:</span>
                           </div>
-                          <div>1. Click the <strong>lock 🔒 or tune ⚙️ icon</strong> in the address bar.</div>
+                          <div>1. Click the <strong>site permissions (lock or tune) icon</strong> in the address bar.</div>
                           <div>2. Change <strong>Camera</strong> from &ldquo;Block&rdquo; to <strong>&ldquo;Allow&rdquo;</strong>.</div>
                           <div>3. Click <strong>Retry Camera</strong> below.</div>
                         </div>
@@ -1081,7 +953,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                               fontSize: '12px'
                             }}
                           >
-                            <RefreshCw size={12} /> Retry Camera
+                            <RefreshCw size={12} /> {(cameraError.type === 'invalid_qr' || cameraError.type === 'no_qr_found') ? 'Scan Again' : 'Retry Camera'}
                           </button>
 
                           <button
@@ -1188,13 +1060,24 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                   <AlertCircle size={16} color="#2563eb" style={{ flexShrink: 0 }} />
                   <span>
                     {cameraError.type === 'permission_denied'
-                      ? 'Camera access was blocked by your browser. Select your room from the campus list below, or click the lock icon 🔒 in the address bar to allow camera access.'
-                      : 'Live camera is unavailable on this device. Select your room from the campus list below, use search, or upload a QR image.'}
+                      ? 'Camera access was blocked by your browser. Select your room from the campus list below, or click the site permissions icon in the address bar to allow camera access.'
+                      : cameraError.type === 'insecure_http'
+                        ? 'Live video needs a secure (HTTPS) connection. Take a photo of the QR tag instead, or select your room below.'
+                        : 'Live camera is unavailable on this device. Select your room from the campus list below, use search, or upload a QR image.'}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={switchToCamera}
+                  onClick={() => {
+                    if (cameraError.type === 'insecure_http') {
+                      // Open the native camera inside the tap gesture, then show the
+                      // camera panel so the decoding/result overlay is visible.
+                      mobileCameraInputRef.current?.click();
+                      setScanMode('camera');
+                    } else {
+                      switchToCamera();
+                    }
+                  }}
                   style={{
                     background: 'none',
                     border: 'none',
@@ -1207,7 +1090,7 @@ export const QrCodeScannerModal = ({ isOpen, onClose, onScanSuccess }) => {
                     padding: '2px 4px'
                   }}
                 >
-                  Retry Camera
+                  {cameraError.type === 'insecure_http' ? 'Take Photo' : 'Retry Camera'}
                 </button>
               </div>
             )}

@@ -6,7 +6,7 @@ import isatuLogo from '../../assets/isatu-logo.png';
  * Official ISAT U Dumangas Campus PDAS Printable Form
  * "Maintenance Technical Assessment & Flag Report" (QF-PDAS-TA-02)
  *
- * Used by both Maintenance Technicians and PDAS Administrators / Campus Administrators
+ * Used by both Maintenance Personnel and PDAS Directors / Campus Administrators
  * to view, print, or save as PDF whenever a work order is flagged as:
  *   - "Cannot Complete" (Moved to On Hold / External Contractor Required)
  *   - "Asset Condemned / For Disposal" (Beyond Economical Repair)
@@ -88,6 +88,8 @@ export const TechnicalAssessmentReportSheet = ({ req }) => {
         boxSizing: 'border-box',
         fontSize: '9.5pt',
         lineHeight: 1.35,
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
       }}
     >
       {/* Official University Header Table */}
@@ -96,6 +98,7 @@ export const TechnicalAssessmentReportSheet = ({ req }) => {
           width: '100%',
           borderCollapse: 'collapse',
           border: '1.5pt solid #000',
+          tableLayout: 'fixed',
           marginBottom: '10px',
         }}
       >
@@ -346,7 +349,7 @@ export const TechnicalAssessmentReportSheet = ({ req }) => {
                   Recommended Follow-Up / External Contractor Scope:
                 </td>
                 <td colSpan={3} style={{ border: cellBorder, padding: '5px 8px' }}>
-                  {scheduledWork || 'Requires PDAS Admin review for external contractor dispatch or specialized intervention.'}
+                  {scheduledWork || 'Requires PDAS Director review for external contractor dispatch or specialized intervention.'}
                 </td>
               </tr>
               <tr>
@@ -454,7 +457,7 @@ export const TechnicalAssessmentReportSheet = ({ req }) => {
                 {assessedBy}
               </div>
               <div style={{ textAlign: 'center', fontSize: '8pt', paddingTop: '2px' }}>
-                Assigned Maintenance Personnel / Technician
+                Assigned Maintenance Personnel
               </div>
               <div style={{ textAlign: 'center', fontSize: '7.5pt', color: '#333', marginTop: '4px' }}>
                 Date: {assessedDate}
@@ -473,7 +476,7 @@ export const TechnicalAssessmentReportSheet = ({ req }) => {
                   fontSize: '9.5pt',
                 }}
               >
-                {req.actionTaken?.pdasHeadName || 'PDAS Head / System Administrator'}
+                {req.actionTaken?.pdasHeadName || 'PDAS Director'}
               </div>
               <div style={{ textAlign: 'center', fontSize: '8pt', paddingTop: '2px' }}>
                 Head, Planning, Development &amp; Auxiliary Services

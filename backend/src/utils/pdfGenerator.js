@@ -1,11 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { generateJobRequestDocx } from './docxJobRequestGenerator.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const tempDir = path.join(__dirname, '..', 'uploads', 'temp');
 fs.mkdirSync(tempDir, { recursive: true });
@@ -21,17 +21,22 @@ export async function generateOfficialJobRequestPdf(data) {
   const { buffer: docxBuffer, fileName: docxFileName } = await generateJobRequestDocx(data);
   const pdfFileName = docxFileName.replace(/\.docx$/, '.pdf');
 
+  const safeDocxBase = path.basename(String(docxFileName || 'job_request.docx')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safePdfBase = safeDocxBase.replace(/\.docx$/i, '.pdf');
   const uniqueId = `${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
-  const tempDocxPath = path.join(tempDir, `${uniqueId}_${docxFileName}`);
-  const tempPdfPath = path.join(tempDir, `${uniqueId}_${pdfFileName}`);
+  const tempDocxPath = path.join(tempDir, `${uniqueId}_${safeDocxBase}`);
+  const tempPdfPath = path.join(tempDir, `${uniqueId}_${safePdfBase}`);
 
   fs.writeFileSync(tempDocxPath, docxBuffer);
 
   const psScriptPath = path.join(__dirname, 'exportToPdf.ps1');
-  const psCmd = `powershell -ExecutionPolicy Bypass -File "${psScriptPath}" -DocxPath "${tempDocxPath}" -PdfPath "${tempPdfPath}"`;
 
   try {
-    await execAsync(psCmd, { timeout: 30000 });
+    await execFileAsync(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath, '-DocxPath', tempDocxPath, '-PdfPath', tempPdfPath],
+      { timeout: 30000 }
+    );
 
     if (!fs.existsSync(tempPdfPath)) {
       throw new Error('PDF file was not created by Word export.');

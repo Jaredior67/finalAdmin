@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Landmark,
   CheckCircle2,
@@ -8,23 +8,20 @@ import {
   Check,
   CheckCircle,
   Eye,
-  ChevronRight,
   FileText,
-  Columns,
-  Bell,
-  ArrowRight
+  Columns
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { StatusBadge, UrgencyBadge, CategoryPill } from '../../components/common/StatusBadge';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
-import { JobRequestFormOverlay } from '../../components/common/JobRequestFormOverlay';
 import { JobRequestPrintSheet } from '../../components/common/JobRequestPrintSheet';
 import { PrintPortal } from '../../components/common/PrintPortal';
-import { printDocument } from '../../utils/print';
+import { PrintActionControls } from '../../components/common/PrintActionControls';
 import { PageHeader } from '../../components/common/PageHeader';
 import { isUrgentReq } from '../../utils/jobRequestIntake';
+import { getFirstName } from '../../utils/greeting';
 import {
   useRequestIntake,
   RequestIntake,
@@ -35,11 +32,19 @@ import { formatHeaderDate, formatTicketDate } from '../../components/common/Time
 import { LimitedTextArea, REMARKS_WORD_LIMIT } from '../../components/common/LimitedTextArea';
 import { validateWordLimit } from '../../utils/wordLimit';
 import { ChartsRow, DonutCard, BarCard } from '../../components/common/DashboardCharts';
-import { PageTransition } from '../../components/common/PageTransition';
+import { Pagination } from '../../components/ui/Pagination';
+import { DashboardSkeleton, useDelayedLoading } from '../../components/common/Skeleton';
+import { ListSearchField } from '../../components/common/ListSearchField';
+import { SafetyHazardBanner } from '../../components/common/SafetyHazardBanner';
 
 export const CampusAdminDashboard = () => {
   const { currentUser } = useAuth();
-  const { requisitions, updateFinalAction, peekNextTrackingNumber, focusedTicketRef, setFocusedTicketRef, ticketSearch: searchTerm } = useData();
+  const { requisitions, isLoadingRequisitions, updateFinalAction, peekNextTrackingNumber, focusedTicketRef, setFocusedTicketRef, ticketSearch: globalSearch } = useData();
+  const showSkeleton = useDelayedLoading(Boolean(isLoadingRequisitions) && requisitions.length === 0);
+
+  // In-section search (the top Navbar no longer owns a global search bar).
+  const [localSearch, setLocalSearch] = useState('');
+  const searchTerm = localSearch || globalSearch || '';
 
   const [dispatchMessage, setDispatchMessage] = useState('');
 
@@ -53,7 +58,7 @@ export const CampusAdminDashboard = () => {
       email: currentUser?.email || '',
       role: 'Campus Administrator',
       department: currentUser?.department || 'Office of the Campus Administrator',
-      phone: currentUser?.phone || '',
+      phone: currentUser?.contactNumber || currentUser?.phone || '',
       idNumber: currentUser?.idNumber || ''
     },
     onFiled: (created) => {
@@ -68,6 +73,11 @@ export const CampusAdminDashboard = () => {
   const now = new Date();
   const formattedDate = formatHeaderDate(now);
 
+  const queueSectionRef = useRef(null);
+  const scrollToQueue = () => {
+    queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const [selectedReq, setSelectedReq] = useState(null);
   const [modalTab, setModalTab] = useState('form'); // 'form' | 'decision' | 'split'
   const [isDecisionModalOpen, setIsDecisionModalOpen] = useState(false);
@@ -77,10 +87,13 @@ export const CampusAdminDashboard = () => {
   // The decision is a network call now, so the confirm button is disabled while
   // it is in flight. Without it a double click issues two approvals.
   const [decisionBusy, setDecisionBusy] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
   const [isPrintOpen, setIsPrintOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [tabFilter, setTabFilter] = useState('pending'); // 'pending' | 'supervisor-endorsed' | 'approved' | 'disapproved' | 'all'
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  useEffect(() => { setPage(1); }, [searchTerm, categoryFilter, tabFilter]);
   const [successToast, setSuccessToast] = useState('');
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
 
@@ -100,6 +113,12 @@ export const CampusAdminDashboard = () => {
     r.rejectionStage === 'approver' ||
     r.status === 'Rejected';
 
+  /* A request that already carries a final decision is view-only from here:
+     the row offers details, and the decision modal shows the recorded outcome
+     instead of asking the approver to approve the same request twice. */
+  const decisionIsReadonly = Boolean(selectedReq) &&
+    (isApproved(selectedReq) || isDisapproved(selectedReq));
+
   // Group by Final Action status. The approver queue only lists tickets PDAS
   // has already acted on (past Pending/Under Review) — brand-new filings stay
   // with PDAS until review, preserving the process order.
@@ -110,9 +129,6 @@ export const CampusAdminDashboard = () => {
     return r.status === 'Pending Final Approval' || r.status === 'Awaiting Signatures';
   };
   const pendingFinalAction = activeRequisitions.filter(needsFinalAction);
-  const pendingHighRisk = pendingFinalAction.filter(r => /high|urgent|emergency|critical/i.test(String(r.urgency || '')) || r.requestType === 'Urgent Request' || r.category === 'Urgent Hazard');
-  const pendingMediumRisk = pendingFinalAction.filter(r => /medium|moderate/i.test(String(r.urgency || '')));
-  const pendingLowRisk = pendingFinalAction.filter(r => /low/i.test(String(r.urgency || '')) || (!/high|urgent|emergency|critical|medium|moderate/i.test(String(r.urgency || ''))));
 
   // Supervisor-endorsed pipeline tracking: allows Campus Administrator to immediately
   // see requests endorsed by immediate supervisors as they progress through PDAS to executive signoff
@@ -147,7 +163,7 @@ export const CampusAdminDashboard = () => {
       const updated = [...new Set([...prev, String(reqId)])];
       try {
         localStorage.setItem('campus_admin_dismissed_sup_ids', JSON.stringify(updated));
-      } catch {}
+      } catch { }
       return updated;
     });
   };
@@ -262,6 +278,9 @@ export const CampusAdminDashboard = () => {
     // A disapproval without written grounds is not actionable — require remarks.
     if (decisionStatus === 'Disapproved' && !decisionRemarks.trim()) {
       setDecisionError('Disapproval requires written grounds — state the reason so PDAS and the requester can act on it.');
+      const msg = 'Disapproval requires written grounds — state the reason so PDAS and the requester can act on it.';
+      setDecisionError(msg);
+      if (modalTab === 'form') setModalTab('decision');
       return;
     }
     setDecisionError('');
@@ -293,15 +312,26 @@ export const CampusAdminDashboard = () => {
     setTimeout(() => setSuccessToast(''), 5000);
   };
 
+  if (showSkeleton) {
+    return <DashboardSkeleton />;
+  }
+
   return (
-    <PageTransition>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingTop: '16px', fontFamily: "'Inter', Verdana, Geneva, Tahoma, sans-serif" }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingTop: '16px' }}>
       {/* Executive Page Header */}
       <PageHeader
         breadcrumbs={['Campus Administration', 'Overview']}
-        title={`Welcome, ${currentUser?.name || 'Campus Administrator'}!`}
-        description={`Campus Executive Signoff & Approvals · ${formattedDate}`}
+        title={`Welcome, ${getFirstName(currentUser, 'Campus Administrator')}`}
+        description={`Final Request Approvals · ${formattedDate}`}
         action={<RequestIntakeActions intake={intake} />}
+      />
+
+      <SafetyHazardBanner
+        requisitions={activeRequisitions}
+        onViewUrgent={() => {
+          setTabFilter('pending');
+          scrollToQueue();
+        }}
       />
 
       {/* Filing confirmation — the same banner the PDAS dashboard shows, so the
@@ -363,17 +393,17 @@ export const CampusAdminDashboard = () => {
         </div>
       )}
 
-      {/* Real-time Pop-up Alert Banner for Supervisor Endorsements */}
+      {/* Supervisor Endorsement Alert Banner */}
       {unacknowledgedSupervisorRequests.length > 0 && (
         <div style={{
-          background: 'linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)',
-          border: '1.5px solid #c4b5fd',
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-subtle)',
+          borderLeft: '4px solid #071746',
           borderRadius: '12px',
           padding: '16px 20px',
           display: 'flex',
           flexDirection: 'column',
           gap: '12px',
-          boxShadow: '0 4px 14px rgba(124, 58, 237, 0.08)'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -381,7 +411,7 @@ export const CampusAdminDashboard = () => {
                 width: 32,
                 height: 32,
                 borderRadius: '8px',
-                background: '#7c3aed',
+                background: '#071746',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -391,10 +421,10 @@ export const CampusAdminDashboard = () => {
                 <Landmark size={18} />
               </div>
               <div>
-                <h4 style={{ margin: 0, fontSize: '14px', fontWeight: '800', color: '#4c1d95' }}>
+                <h4 style={{ margin: 0, fontSize: '14px', fontWeight: '800', color: '#0f172a' }}>
                   Immediate Supervisor Endorsement Alert ({unacknowledgedSupervisorRequests.length} pending awareness)
                 </h4>
-                <p style={{ margin: 0, fontSize: '12px', color: '#6d28d9' }}>
+                <p style={{ margin: 0, fontSize: '12px', color: '#64748b' }}>
                   Department supervisors have approved these job requests. They are now progressing toward executive signoff.
                 </p>
               </div>
@@ -405,18 +435,18 @@ export const CampusAdminDashboard = () => {
                 const ids = unacknowledgedSupervisorRequests.map(r => String(r.id_raw || r.id || r.controlNo || r.ticket_no));
                 setDismissedSupAlertIds(prev => {
                   const updated = [...new Set([...prev, ...ids])];
-                  try { localStorage.setItem('campus_admin_dismissed_sup_ids', JSON.stringify(updated)); } catch {}
+                  try { localStorage.setItem('campus_admin_dismissed_sup_ids', JSON.stringify(updated)); } catch { }
                   return updated;
                 });
               }}
               style={{
-                background: '#ffffff',
-                border: '1px solid #ddd6fe',
+                background: 'var(--bg-card)',
+                border: '1px solid #cbd5e1',
                 borderRadius: '6px',
                 padding: '4px 12px',
                 fontSize: '11px',
                 fontWeight: '700',
-                color: '#6d28d9',
+                color: '#334155',
                 cursor: 'pointer'
               }}
             >
@@ -428,8 +458,8 @@ export const CampusAdminDashboard = () => {
               <div
                 key={req.id}
                 style={{
-                  background: '#ffffff',
-                  border: '1px solid #ddd6fe',
+                  background: 'var(--bg-sunken)',
+                  border: '1px solid var(--border-subtle)',
                   borderRadius: '8px',
                   padding: '10px 14px',
                   display: 'flex',
@@ -439,7 +469,7 @@ export const CampusAdminDashboard = () => {
               >
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontWeight: '800', fontSize: '12px', color: '#6d28d9' }}>
+                    <span style={{ fontWeight: '800', fontSize: '12px', color: '#001f9c' }}>
                       {req.controlNo || req.ticket_no || req.id}
                     </span>
                     <span style={{ fontSize: '10px', background: '#ecfdf5', color: '#047857', padding: '1px 6px', borderRadius: '4px', fontWeight: '700' }}>
@@ -461,7 +491,7 @@ export const CampusAdminDashboard = () => {
                       handleOpenDecision(req);
                     }}
                     style={{
-                      background: '#7c3aed',
+                      background: '#071746',
                       color: '#ffffff',
                       border: 'none',
                       borderRadius: '6px',
@@ -471,7 +501,7 @@ export const CampusAdminDashboard = () => {
                       cursor: 'pointer'
                     }}
                   >
-                    Review
+                    View
                   </button>
                   <button
                     type="button"
@@ -495,164 +525,10 @@ export const CampusAdminDashboard = () => {
         </div>
       )}
 
-      {/* Prominent Supervisor-Endorsed Pipeline Section */}
-      {supervisorEndorsedPipeline.length > 0 && (
-        <div style={{
-          background: '#ffffff',
-          border: '1.5px solid #e0e7ff',
-          borderRadius: '12px',
-          padding: '18px 22px',
-          boxShadow: '0 2px 8px rgba(99, 102, 241, 0.04)'
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{
-                width: 32,
-                height: 32,
-                borderRadius: '8px',
-                background: '#e0e7ff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#4338ca'
-              }}>
-                <CheckCircle2 size={18} />
-              </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '800', color: '#1e1b4b' }}>
-                  Supervisor-Endorsed Pipeline ({supervisorEndorsedPipeline.length})
-                </h3>
-                <p style={{ margin: 0, fontSize: '11.5px', color: '#6366f1' }}>
-                  Endorsed by Immediate Supervisors and tracking towards final executive approval
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTabFilter('supervisor-endorsed')}
-              style={{
-                background: tabFilter === 'supervisor-endorsed' ? '#4338ca' : '#eef2ff',
-                color: tabFilter === 'supervisor-endorsed' ? '#ffffff' : '#4338ca',
-                border: '1px solid #c7d2fe',
-                borderRadius: '8px',
-                padding: '6px 14px',
-                fontSize: '12px',
-                fontWeight: '700',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <span>{tabFilter === 'supervisor-endorsed' ? 'Showing in Table Below' : 'Filter Table Below'}</span>
-              <ChevronRight size={14} />
-            </button>
-          </div>
-
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-            gap: '12px'
-          }}>
-            {supervisorEndorsedPipeline.slice(0, 4).map(req => (
-              <div
-                key={req.id}
-                style={{
-                  border: '1px solid #e2e8f0',
-                  borderRadius: '10px',
-                  padding: '14px',
-                  background: 'var(--bg-surface)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <div>
-                    <span style={{ fontSize: '12.5px', fontWeight: '800', color: '#1e3a8a' }}>
-                      {req.controlNo || req.ticket_no || req.id}
-                    </span>
-                    <div style={{ fontSize: '11px', color: '#64748b' }}>
-                      {formatTicketDate(req.date)}
-                    </div>
-                  </div>
-                  <span style={{
-                    fontSize: '10.5px',
-                    fontWeight: '700',
-                    padding: '2px 8px',
-                    borderRadius: '6px',
-                    background: req.status === 'Under Review' ? '#fef3c7' : '#ecfdf5',
-                    color: req.status === 'Under Review' ? '#92400e' : '#047857'
-                  }}>
-                    {req.status === 'Under Review' ? 'PDAS Reviewing' : req.status}
-                  </span>
-                </div>
-
-                <div style={{ fontSize: '13px', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {req.title}
-                </div>
-
-                <div style={{ fontSize: '11.5px', color: '#475569', display: 'flex', justifyContent: 'space-between' }}>
-                  <span>{req.department}</span>
-                  <span style={{ fontWeight: '600' }}>By: {req.requestedBy}</span>
-                </div>
-
-                {req.supervisorRemarks && (
-                  <div style={{
-                    fontSize: '11px',
-                    background: '#ede9fe',
-                    color: '#5b21b6',
-                    padding: '6px 10px',
-                    borderRadius: '6px',
-                    fontStyle: 'italic'
-                  }}>
-                    &quot;{req.supervisorRemarks}&quot;
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedReq(req); setIsPrintOpen(true); }}
-                    style={{
-                      background: '#ffffff',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '6px',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      fontWeight: '600',
-                      color: '#475569',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    View Form
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenDecision(req)}
-                    style={{
-                      background: '#1e3a8a',
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      fontWeight: '700',
-                      color: '#ffffff',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Review &amp; Approve
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Statistics — consolidated pipeline breakdown without top redundant tiles */}
       {/* ── KPI Metric Cards Row (Consistent 4px Left Accent Bar Layout) ── */}
       <div
+        className="role-kpi-grid"
         role="region"
         aria-label="Campus Approver KPI Overview"
         style={{
@@ -690,7 +566,7 @@ export const CampusAdminDashboard = () => {
             label: 'Returned / Revision',
             value: activeRequisitions.filter(r => r.status === 'Returned' || r.status === 'Rejected').length,
             accent: '#ef4444',
-            onClick: () => setTabFilter('rejected')
+            onClick: () => setTabFilter('disapproved')
           }
         ].map((tile) => (
           <button
@@ -736,7 +612,12 @@ export const CampusAdminDashboard = () => {
           pick={finalActionStage}
           palette={FINAL_ACTION_COLORS}
           unit="REQUESTS"
-          showLegend={false}
+          showLegend={true}
+          onCardClick={() => {
+            setTabFilter('all');
+            setCategoryFilter('all');
+            scrollToQueue();
+          }}
           onSegmentClick={(label) => {
             const lower = String(label).toLowerCase();
             if (lower.includes('awaiting') || lower.includes('pending')) {
@@ -748,176 +629,8 @@ export const CampusAdminDashboard = () => {
             } else {
               setTabFilter('all');
             }
+            scrollToQueue();
           }}
-          footer={
-            <div style={{
-              marginTop: '16px',
-              paddingTop: '14px',
-              borderTop: '1px solid #f1f5f9',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px'
-            }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: '11px',
-                fontWeight: '700',
-                color: '#64748b',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em'
-              }}>
-                <span>Operational Pipeline</span>
-                <span style={{ fontSize: '11px', fontWeight: '600', color: '#94a3b8', textTransform: 'none' }}>Click to filter</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => { setTabFilter('all'); setCategoryFilter('all'); }}
-                  aria-label="View all requests"
-                  style={{
-                    background: 'var(--bg-sunken)',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#001f9c'; e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#e2e8f0'; e.currentTarget.style.background = 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#475569' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: '#334155' }}>Total Requests</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{activeRequisitions.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('pending')}
-                  aria-label="Filter by awaiting signature"
-                  style={{
-                    background: pendingFinalAction.length > 0 ? '#fffbeb' : '#f8fafc',
-                    border: `1px solid ${pendingFinalAction.length > 0 ? '#fde68a' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#f59e0b'; e.currentTarget.style.background = '#fef3c7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingFinalAction.length > 0 ? '#fde68a' : '#e2e8f0'; e.currentTarget.style.background = pendingFinalAction.length > 0 ? '#fffbeb' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#f59e0b' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: pendingFinalAction.length > 0 ? '#92400e' : '#334155' }}>Pending</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: pendingFinalAction.length > 0 ? '#b45309' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingFinalAction.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('approved')}
-                  aria-label="Filter by approved requests"
-                  style={{
-                    background: approvedFinalAction.length > 0 ? '#f0fdf4' : '#f8fafc',
-                    border: `1px solid ${approvedFinalAction.length > 0 ? '#bbf7d0' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#10b981'; e.currentTarget.style.background = '#dcfce7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = approvedFinalAction.length > 0 ? '#bbf7d0' : '#e2e8f0'; e.currentTarget.style.background = approvedFinalAction.length > 0 ? '#f0fdf4' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: approvedFinalAction.length > 0 ? '#166534' : '#334155' }}>Approved</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: approvedFinalAction.length > 0 ? '#15803d' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{approvedFinalAction.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('disapproved')}
-                  aria-label="Filter by returned or revision requests"
-                  style={{
-                    background: disapprovedFinalAction.length > 0 ? '#fff7ed' : '#f8fafc',
-                    border: `1px solid ${disapprovedFinalAction.length > 0 ? '#fed7aa' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#f2a33a'; e.currentTarget.style.background = '#ffedd5'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = disapprovedFinalAction.length > 0 ? '#fed7aa' : '#e2e8f0'; e.currentTarget.style.background = disapprovedFinalAction.length > 0 ? '#fff7ed' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#f2a33a' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: disapprovedFinalAction.length > 0 ? '#c2410c' : '#334155' }}>Returned</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: disapprovedFinalAction.length > 0 ? '#ea580c' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{disapprovedFinalAction.length}</span>
-                </button>
-              </div>
-
-              {/* Awaiting Executive Action Callout */}
-              <button
-                type="button"
-                onClick={() => setTabFilter('pending')}
-                aria-label="Review requests awaiting executive signature"
-                style={{
-                  background: pendingFinalAction.length > 0 ? '#fffbeb' : '#f8fafc',
-                  border: `1px solid ${pendingFinalAction.length > 0 ? '#fde68a' : '#e2e8f0'}`,
-                  borderRadius: '8px',
-                  padding: '9px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease',
-                  textAlign: 'left'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#f59e0b'; e.currentTarget.style.background = '#fef3c7'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingFinalAction.length > 0 ? '#fde68a' : '#e2e8f0'; e.currentTarget.style.background = pendingFinalAction.length > 0 ? '#fffbeb' : '#f8fafc'; }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#f59e0b' }} />
-                  <span style={{ fontSize: '12px', fontWeight: '600', color: pendingFinalAction.length > 0 ? '#92400e' : '#475569' }}>
-                    Awaiting Executive Action
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{
-                    fontSize: '12px',
-                    fontWeight: '800',
-                    color: pendingFinalAction.length > 0 ? '#b45309' : '#64748b',
-                    fontVariantNumeric: 'tabular-nums'
-                  }}>
-                    {pendingFinalAction.length} to sign
-                  </span>
-                  <ChevronRight size={13} color={pendingFinalAction.length > 0 ? '#b45309' : '#94a3b8'} />
-                </div>
-              </button>
-            </div>
-          }
         />
         <DonutCard
           title="Awaiting Signature by Urgency"
@@ -926,178 +639,16 @@ export const CampusAdminDashboard = () => {
           pick={(r) => r.urgency}
           palette="urgency"
           unit="TO SIGN"
-          showLegend={false}
+          showLegend={true}
           emptyCopy="Nothing is waiting for your signature."
-          onSegmentClick={() => setTabFilter('pending')}
-          footer={
-            <div style={{
-              marginTop: '16px',
-              paddingTop: '14px',
-              borderTop: '1px solid #f1f5f9',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px'
-            }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: '11px',
-                fontWeight: '700',
-                color: '#64748b',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em'
-              }}>
-                <span>Priority Breakdown</span>
-                <span style={{ fontSize: '11px', fontWeight: '600', color: '#94a3b8', textTransform: 'none' }}>Click to filter</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('pending')}
-                  aria-label="Filter high urgency requests awaiting signature"
-                  style={{
-                    background: pendingHighRisk.length > 0 ? '#fef2f2' : 'var(--bg-sunken)',
-                    border: `1px solid ${pendingHighRisk.length > 0 ? '#fecdd3' : 'var(--border-color, #e2e8f0)'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#dc2626'; e.currentTarget.style.background = '#fee2e2'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingHighRisk.length > 0 ? '#fecdd3' : 'var(--border-color, #e2e8f0)'; e.currentTarget.style.background = pendingHighRisk.length > 0 ? '#fef2f2' : 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#dc2626' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: pendingHighRisk.length > 0 ? '#991b1b' : '#334155' }}>High</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: pendingHighRisk.length > 0 ? '#b91c1c' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingHighRisk.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('pending')}
-                  aria-label="Filter medium urgency requests awaiting signature"
-                  style={{
-                    background: pendingMediumRisk.length > 0 ? '#fffbeb' : 'var(--bg-sunken)',
-                    border: `1px solid ${pendingMediumRisk.length > 0 ? '#fde68a' : 'var(--border-color, #e2e8f0)'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#d97706'; e.currentTarget.style.background = '#fef3c7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingMediumRisk.length > 0 ? '#fde68a' : 'var(--border-color, #e2e8f0)'; e.currentTarget.style.background = pendingMediumRisk.length > 0 ? '#fffbeb' : 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#d97706' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: pendingMediumRisk.length > 0 ? '#92400e' : '#334155' }}>Medium</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: pendingMediumRisk.length > 0 ? '#b45309' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingMediumRisk.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('pending')}
-                  aria-label="Filter low urgency requests awaiting signature"
-                  style={{
-                    background: pendingLowRisk.length > 0 ? '#f0fdf4' : 'var(--bg-sunken)',
-                    border: `1px solid ${pendingLowRisk.length > 0 ? '#bbf7d0' : 'var(--border-color, #e2e8f0)'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#059669'; e.currentTarget.style.background = '#dcfce7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingLowRisk.length > 0 ? '#bbf7d0' : 'var(--border-color, #e2e8f0)'; e.currentTarget.style.background = pendingLowRisk.length > 0 ? '#f0fdf4' : 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#059669' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: pendingLowRisk.length > 0 ? '#166534' : '#334155' }}>Low</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: pendingLowRisk.length > 0 ? '#15803d' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingLowRisk.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setTabFilter('pending')}
-                  aria-label="View all requests awaiting signature"
-                  style={{
-                    background: 'var(--bg-sunken)',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#001f9c'; e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#e2e8f0'; e.currentTarget.style.background = 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#475569' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: '#334155' }}>Total to Sign</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingFinalAction.length}</span>
-                </button>
-              </div>
-
-              {/* High Priority Callout */}
-              <button
-                type="button"
-                onClick={() => setTabFilter('pending')}
-                aria-label="View high priority requests awaiting executive signature"
-                style={{
-                  background: pendingHighRisk.length > 0 ? '#fef2f2' : '#f8fafc',
-                  border: `1px solid ${pendingHighRisk.length > 0 ? '#fecdd3' : '#e2e8f0'}`,
-                  borderRadius: '8px',
-                  padding: '9px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease',
-                  textAlign: 'left'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingHighRisk.length > 0 ? '#fecdd3' : '#e2e8f0'; e.currentTarget.style.background = pendingHighRisk.length > 0 ? '#fef2f2' : '#f8fafc'; }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
-                  <span style={{ fontSize: '12px', fontWeight: '600', color: pendingHighRisk.length > 0 ? '#991b1b' : '#475569' }}>
-                    Immediate Signature Required
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{
-                    fontSize: '12px',
-                    fontWeight: '800',
-                    color: pendingHighRisk.length > 0 ? '#b91c1c' : '#64748b',
-                    fontVariantNumeric: 'tabular-nums'
-                  }}>
-                    {pendingHighRisk.length} high priority
-                  </span>
-                  <ChevronRight size={13} color={pendingHighRisk.length > 0 ? '#b91c1c' : '#94a3b8'} />
-                </div>
-              </button>
-            </div>
-          }
+          onCardClick={() => {
+            setTabFilter('pending');
+            scrollToQueue();
+          }}
+          onSegmentClick={() => {
+            setTabFilter('pending');
+            scrollToQueue();
+          }}
         />
         <BarCard
           title="Awaiting Signature by Category"
@@ -1108,9 +659,15 @@ export const CampusAdminDashboard = () => {
           colorPalette={FINAL_ACTION_COLORS}
           totalLabel="awaiting final action"
           emptyCopy="Nothing is waiting for your signature."
+          onCardClick={() => {
+            setCategoryFilter('all');
+            setTabFilter('pending');
+            scrollToQueue();
+          }}
           onBarClick={(cat) => {
             setCategoryFilter(cat);
             setTabFilter('pending');
+            scrollToQueue();
           }}
           footer={
             <div style={{
@@ -1133,7 +690,7 @@ export const CampusAdminDashboard = () => {
       </ChartsRow>
 
       {/* Main Approval Table Card */}
-      <div className="content-card">
+      <div ref={queueSectionRef} className="content-card">
         <div className="card-header queue-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', padding: '20px 24px' }}>
           <div>
             <h2 className="card-title" style={{ fontSize: '18px', fontWeight: '800' }}>
@@ -1141,8 +698,15 @@ export const CampusAdminDashboard = () => {
             </h2>
           </div>
 
-          {/* Filters (search lives in the top navbar) */}
+          {/* Filters — search lives in this queue, not in the top navbar */}
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <ListSearchField
+              value={localSearch}
+              onChange={setLocalSearch}
+              placeholder="Search tracking no., requester, location…"
+              ariaLabel="Search approval queue"
+              style={{ flex: '1 1 200px', maxWidth: '300px' }}
+            />
             <select
               className="form-select"
               value={categoryFilter}
@@ -1169,11 +733,11 @@ export const CampusAdminDashboard = () => {
           overflowX: 'auto'
         }}>
           {[
+            { id: 'all', label: 'All Requests', count: activeRequisitions.length, color: '#001f9c' },
             { id: 'pending', label: 'Pending Approval', count: pendingFinalAction.length, color: '#f59e0b' },
-            { id: 'supervisor-endorsed', label: '⭐ Supervisor Endorsed', count: supervisorEndorsedPipeline.length, color: '#7c3aed' },
+            { id: 'supervisor-endorsed', label: 'Supervisor Endorsed', count: supervisorEndorsedPipeline.length, color: '#001f9c' },
             { id: 'approved', label: 'Approved', count: approvedFinalAction.length, color: '#001f9c' },
-            { id: 'disapproved', label: 'Rejected', count: disapprovedFinalAction.length, color: '#ef4444' },
-            { id: 'all', label: 'All Requests', count: activeRequisitions.length, color: '#001f9c' }
+            { id: 'disapproved', label: 'Disapproved', count: disapprovedFinalAction.length, color: '#ef4444' }
           ].map(tab => (
             <button
               key={tab.id}
@@ -1211,7 +775,7 @@ export const CampusAdminDashboard = () => {
 
         {/* Subtle mobile hint */}
         <div className="table-mobile-hint">
-          <span>👉 Swipe horizontally to view all details &amp; actions</span>
+          <span>Swipe horizontally to view all details &amp; actions</span>
         </div>
 
         {/* Table of Requisitions */}
@@ -1237,7 +801,9 @@ export const CampusAdminDashboard = () => {
                   </td>
                 </tr>
               ) : (
-                filteredRequisitions.map(req => {
+                filteredRequisitions
+                  .slice((Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))) - 1) * pageSize, Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))) * pageSize)
+                  .map(req => {
                   const isRowApproved = isApproved(req);
                   const isRowDisapproved = isDisapproved(req);
                   const actionTaken = req.actionTaken || {};
@@ -1300,35 +866,29 @@ export const CampusAdminDashboard = () => {
                           </span>
                         )}
                       </td>
-                      <td data-label="Actions" className="stacked-actions" style={{ textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => { setSelectedReq(req); setIsPrintOpen(true); }}
-                          title="View official automated form QF-PDAS-DC-01"
-                          style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', marginRight: '6px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Eye size={13} /> View Form
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => handleOpenDecision(req)}
-                          style={{
-                            background: isRowApproved ? '#059669' : '#1e3a8a',
-                            border: 'none',
-                            fontWeight: '700',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px'
-                          }}
-                        >
-                          {isRowApproved ? (
-                            <><CheckCircle2 size={13} /> View Decision</>
-                          ) : (
-                            <><Landmark size={13} /> Review &amp; Approve</>
+                      <td data-label="Actions" className="stacked-actions" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div className="table-actions">
+                          <button
+                            type="button"
+                            className="btn btn-outline-primary btn-sm"
+                            onClick={() => { setSelectedReq(req); setIsPrintOpen(true); }}
+                            title="Open the full request details (form QF-PDAS-DC-01)"
+                          >
+                            <Eye size={13} /> View Details
+                          </button>
+                          {/* Already decided (Approved, Ongoing, Completed,
+                              Disapproved, Rejected)? Then no decision is left
+                              to make - the row opens details only. */}
+                          {!isRowApproved && !isRowDisapproved && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => handleOpenDecision(req)}
+                            >
+                              <Landmark size={13} /> Review & Approve
+                            </button>
                           )}
-                        </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1337,13 +897,28 @@ export const CampusAdminDashboard = () => {
             </tbody>
           </table>
         </div>
+        {filteredRequisitions.length > 0 && (
+          <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+            <Pagination
+              page={Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize)))}
+              totalPages={Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))}
+              onPageChange={setPage}
+              pageSize={pageSize}
+              onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+              total={filteredRequisitions.length}
+              itemLabel="requests"
+            />
+          </div>
+        )}
       </div>
 
       {/* FINAL ACTION REVIEW & APPROVE MODAL WITH LIVE QF-PDAS-DC-01 PREVIEW */}
       <Modal
         isOpen={isDecisionModalOpen}
         onClose={() => setIsDecisionModalOpen(false)}
-        title={`Approve Request — ${selectedReq?.controlNo || selectedReq?.id}`}
+        title={decisionIsReadonly
+          ? `Recorded Decision — ${selectedReq?.controlNo || selectedReq?.id}`
+          : `Approve Request — ${selectedReq?.controlNo || selectedReq?.id}`}
         maxWidth="1240px"
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -1352,25 +927,27 @@ export const CampusAdminDashboard = () => {
             </span>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setIsDecisionModalOpen(false); setIsPrintOpen(true); }}>
-                <Printer size={14} /> Print Preview
+                <Printer size={14} /> Print
               </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => setIsDecisionModalOpen(false)}
               >
-                Cancel
+                {decisionIsReadonly ? 'Close' : 'Cancel'}
               </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleApplyDecision}
-                disabled={decisionBusy}
-                style={{ background: decisionStatus === 'Approved' ? '#059669' : '#dc2626', border: 'none', opacity: decisionBusy ? 0.6 : 1 }}
-              >
+              {!decisionIsReadonly && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleApplyDecision}
+                  disabled={decisionBusy}
+                  style={{ background: decisionStatus === 'Approved' ? '#059669' : '#dc2626', border: 'none', opacity: decisionBusy ? 0.6 : 1 }}
+                >
                   <Check size={14} />
                   {decisionBusy ? 'Recording…' : decisionStatus === 'Approved' ? 'Approve' : 'Disapprove'}
                 </button>
+              )}
             </div>
           </div>
         }
@@ -1392,7 +969,7 @@ export const CampusAdminDashboard = () => {
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className={`btn btn-sm ${modalTab === 'form' ? 'btn-primary' : 'btn-secondary'}`}
+                  className={`btn btn-sm ${modalTab === 'form' ? 'btn-primary' : 'btn-outline-primary'}`}
                   onClick={() => setModalTab('form')}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
                 >
@@ -1400,15 +977,15 @@ export const CampusAdminDashboard = () => {
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm ${modalTab === 'decision' ? 'btn-primary' : 'btn-secondary'}`}
+                  className={`btn btn-sm ${modalTab === 'decision' ? 'btn-primary' : 'btn-outline-primary'}`}
                   onClick={() => setModalTab('decision')}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
                 >
-                  <CheckCircle2 size={15} /> Decision & Action Panel
+                  <CheckCircle2 size={15} /> Decision
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm ${modalTab === 'split' ? 'btn-primary' : 'btn-secondary'}`}
+                  className={`btn btn-sm ${modalTab === 'split' ? 'btn-primary' : 'btn-outline-primary'}`}
                   onClick={() => setModalTab('split')}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
                 >
@@ -1468,25 +1045,67 @@ export const CampusAdminDashboard = () => {
                     <strong style={{ color: '#0f172a' }}>Description: </strong>{selectedReq.description || '—'}
                   </div>
                   <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '10px 16px', fontSize: '13px', color: '#1e3a8a' }}>
-                    <strong>PDAS Review (Kristine J. Amar): </strong>
+                    <strong>PDAS Review ({selectedReq.actionTaken?.pdasHeadName || selectedReq.pdasHeadName || 'PDAS Director'}): </strong>
                     {selectedReq.actionTaken?.endorsedGSMHead?.checked ? 'Endorsed to GSM Head — work order to be issued' :
-                     selectedReq.actionTaken?.endorsedDesignTeam?.checked ? 'Endorsed to Design Team for plans and estimate' :
-                     selectedReq.actionTaken?.returnedToClient?.checked ? 'Returned to requester for preparation' :
-                     'Routine maintenance — no endorsement needed.'}
+                      selectedReq.actionTaken?.endorsedDesignTeam?.checked ? 'Endorsed to Design Team for plans and estimate' :
+                        selectedReq.actionTaken?.returnedToClient?.checked ? 'Returned to requester for preparation' :
+                          'Routine maintenance — no endorsement needed.'}
                   </div>
 
                   {/* Decision Form */}
                   <div style={{ background: 'var(--bg-sunken)', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '22px' }}>
                     <div style={{ fontSize: '14px', fontWeight: '800', color: '#1e3a8a', textTransform: 'uppercase', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Landmark size={18} /> Your Decision
+                      <Landmark size={18} /> {decisionIsReadonly ? 'Recorded Decision' : 'Your Decision'}
                     </div>
 
+                    {decisionIsReadonly ? (
+                      /* Already decided — the outcome is shown as recorded,
+                         with nothing left for the approver to change. */
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: '700', color: '#334155' }}>Decision</div>
+                        <div style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          alignSelf: 'flex-start',
+                          padding: '10px 14px',
+                          borderRadius: '10px',
+                          border: `1px solid ${decisionStatus === 'Approved' ? '#a7f3d0' : '#fecaca'}`,
+                          background: decisionStatus === 'Approved' ? '#ecfdf5' : '#fef2f2',
+                          color: decisionStatus === 'Approved' ? '#047857' : '#b91c1c',
+                          fontSize: '14.5px',
+                          fontWeight: '800'
+                        }}>
+                          {decisionStatus === 'Approved' ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
+                          {decisionStatus}
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: '700', color: '#334155', marginTop: '6px' }}>Remarks</div>
+                        <div style={{
+                          background: '#ffffff',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '10px',
+                          padding: '12px 14px',
+                          fontSize: '13.5px',
+                          color: '#334155',
+                          lineHeight: 1.55,
+                          whiteSpace: 'pre-wrap'
+                        }}>
+                          {decisionRemarks || 'No remarks were recorded.'}
+                        </div>
+                        {selectedReq.campusAdminApprovedAt && (
+                          <div style={{ fontSize: '12px', color: '#64748b' }}>
+                            Recorded {new Date(selectedReq.campusAdminApprovedAt).toLocaleString()}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
                     {/* Decision Radio Buttons */}
                     <div style={{ marginBottom: '16px' }}>
                       <label className="form-label" style={{ fontSize: '13px', fontWeight: '700', marginBottom: '8px', display: 'block' }}>
                         Decision *
                       </label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                         <label style={{
                           padding: '14px 12px',
                           borderRadius: '10px',
@@ -1536,7 +1155,7 @@ export const CampusAdminDashboard = () => {
                             onChange={() => setDecisionStatus('Disapproved')}
                             style={{ accentColor: '#dc2626', width: '16px', height: '16px' }}
                           />
-                          Rejected
+                          Disapproved
                         </label>
                       </div>
                     </div>
@@ -1559,10 +1178,8 @@ export const CampusAdminDashboard = () => {
                         </div>
                       )}
                     </div>
-
-                    <div style={{ background: 'var(--bg-muted)', borderRadius: '8px', padding: '12px 14px', fontSize: '12px', color: '#475569', lineHeight: 1.5 }}>
-                      This decision is recorded on the request and in the audit log.
-                    </div>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -1608,9 +1225,12 @@ export const CampusAdminDashboard = () => {
 
       <Modal isOpen={isPrintOpen} onClose={() => setIsPrintOpen(false)} title="Print Preview — QF-PDAS-DC-01" maxWidth="800px"
         footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', width: '100%', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px', width: '100%', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsPrintOpen(false)}>Close</button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}><Printer size={14} /> Print / Save PDF</button>
+            <PrintActionControls
+              title={`QF-PDAS-DC-01 — ${selectedReq?.controlNo || selectedReq?.id || 'Job Request'}`}
+              filename={`QF-PDAS-DC-01_${selectedReq?.controlNo || selectedReq?.id || 'JobRequest'}.pdf`}
+            />
           </div>
         }>
         {selectedReq && (
@@ -1624,9 +1244,9 @@ export const CampusAdminDashboard = () => {
         isOpen={isConfirmOpen}
         onClose={() => setIsConfirmOpen(false)}
         onConfirm={proceedWithDecision}
-        title="Approve Job Request?"
-        message={`You are about to ${decisionStatus === 'Approved' ? 'approve' : 'reject'} this Job Request. This will record your electronic approval and notify the relevant parties.`}
-        confirmText={decisionStatus === 'Approved' ? 'Approve' : 'Reject'}
+        title={decisionStatus === 'Approved' ? 'Approve Job Request?' : 'Disapprove Job Request?'}
+        message={`You are about to ${decisionStatus === 'Approved' ? 'approve' : 'disapprove'} this Job Request. This will record your electronic decision and notify the relevant parties.`}
+        confirmText={decisionStatus === 'Approved' ? 'Approve' : 'Disapprove'}
         isDanger={decisionStatus === 'Disapproved'}
         isLoading={decisionBusy}
       />
@@ -1640,6 +1260,5 @@ export const CampusAdminDashboard = () => {
       {/* The shared intake dialogs: standard overlay, urgent fast path, print sheet. */}
       <RequestIntake intake={intake} allowActionTaken />
     </div>
-    </PageTransition>
   );
 };

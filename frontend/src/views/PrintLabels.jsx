@@ -1,18 +1,33 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
-  Printer, Search, Building2, MapPin, Tag,
+  Printer, Building2, MapPin, Tag,
   Plus, Edit2, Trash2, Layers, LayoutGrid, Table as TableIcon,
   CheckSquare, Square, Copy, Check, ChevronDown,
-  ZoomIn, ZoomOut, RotateCcw, Download
+  ZoomIn, ZoomOut, RotateCcw, Briefcase, X, ArrowRight
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { Modal } from '../components/common/Modal';
+import { PageHeader } from '../components/common/PageHeader';
+import { ListSearchField } from '../components/common/ListSearchField';
 import { PrintPortal } from '../components/common/PrintPortal';
+import { PrintActionControls } from '../components/common/PrintActionControls';
 import { QrLabelPrintSheet } from '../components/common/QrLabelPrintSheet';
 import { RealQrCode } from '../components/common/RealQrCode';
-import { generateQrPngDataUrl } from '../utils/qrCodeGenerator';
+import { Pagination } from '../components/ui/Pagination';
 import { getSystemQrUrl } from '../utils/qrLocationResolver';
 import { printDocument } from '../utils/print';
+import { capitalizeWords } from '../utils/inputValidation';
+
+const FLOOR_OPTIONS = [
+  'Ground Floor',
+  '1st Floor',
+  '2nd Floor',
+  '3rd Floor',
+  '4th Floor',
+  'Basement',
+  'Roof Deck / Penthouse',
+  'Outdoor Facility'
+];
 
 const FLOOR_CODE_MAP = [
   [/basement/i, 'B'],
@@ -25,25 +40,49 @@ const FLOOR_CODE_MAP = [
   [/4th|fourth/i, '4']
 ];
 
+const BUILDING_PREFIX_MAP = [
+  [/admin/i, 'ADM'],
+  [/tech/i, 'TECH'],
+  [/eng/i, 'ENG'],
+  [/sci/i, 'SCI'],
+  [/lib/i, 'LIB'],
+  [/acad/i, 'ACAD'],
+  [/research/i, 'RES'],
+  [/canteen/i, 'CANT'],
+  [/guard/i, 'GRD'],
+  [/hrt/i, 'HRT'],
+  [/mph/i, 'MPH']
+];
+
+function deriveBuildingCode(building) {
+  const raw = String(building || '').trim();
+  if (!raw) return 'BLDG';
+  const mapped = BUILDING_PREFIX_MAP.find(([re]) => re.test(raw));
+  if (mapped) return mapped[1];
+  const firstWord = raw.split(/\s+/)[0] || raw;
+  return firstWord.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5) || 'BLDG';
+}
+
 function buildSuggestedQrTag(
   building,
-  bldgShort,
   floor,
   room,
   existingLocations = [],
-  { deterministic = false } = {}
+  extraTakenTags = new Set()
 ) {
-  const short = bldgShort || (building ? building.split(' ')[0] : 'BLDG');
-  const cleanShort = short.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'BLDG';
+  const cleanShort = deriveBuildingCode(building);
   const roomText = String(room || '');
   const roomDigits = (roomText.match(/\d+/g) || []).join('');
   const cleanRoom =
-    (roomDigits || roomText.replace(/[^A-Z0-9]/gi, '')).slice(0, 4).toUpperCase() ||
-    (deterministic ? 'RM' : String(Math.floor(100 + Math.random() * 900)));
+    (roomDigits || roomText.replace(/[^A-Z0-9]/gi, '')).slice(0, 6).toUpperCase() ||
+    String(Math.floor(100 + Math.random() * 900));
   const floorDigit = (FLOOR_CODE_MAP.find(([re]) => re.test(String(floor || ''))) || [null, 'G'])[1];
   const base = `ISATU-${cleanShort}-${floorDigit}-${cleanRoom}`;
 
-  const taken = new Set(existingLocations.map((l) => String(l.qrCodeRef || '').toUpperCase()));
+  const taken = new Set([
+    ...existingLocations.map((l) => String(l.qrCodeRef || '').toUpperCase()),
+    ...Array.from(extraTakenTags).map((t) => String(t).toUpperCase())
+  ]);
   let tag = base;
   let n = 2;
   while (taken.has(tag)) {
@@ -53,18 +92,24 @@ function buildSuggestedQrTag(
   return tag;
 }
 
-export const PrintLabels = () => {
-  const { 
-    campusLocations, 
-    addCampusLocation, 
-    updateCampusLocation, 
+export const PrintLabels = ({ onBack, backLabel }) => {
+  const {
+    campusLocations,
+    orgUnits = [],
+    addCampusLocation,
+    updateCampusLocation,
     deleteCampusLocation,
-    requisitions
+    requisitions,
+    ticketSearch: globalSearch = '',
+    setPendingScannedLocation
   } = useData();
 
+  const [localSearch, setLocalSearch] = useState('');
+  const searchTerm = localSearch || globalSearch || '';
   const [selectedBldg, setSelectedBldg] = useState('all');
-  const [searchTerm, setSearchTerm] = useState('');
   const [labelFormat, setLabelFormat] = useState('cards'); // 'cards' | 'sheet' | 'table'
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
 
   // Building Filter Dropdown State
   const [bldgDropdownOpen, setBldgDropdownOpen] = useState(false);
@@ -93,15 +138,28 @@ export const PrintLabels = () => {
   const [editingLoc, setEditingLoc] = useState(null);
   const [formData, setFormData] = useState({
     building: '',
-    bldgShort: '',
     floor: 'Ground Floor',
-    room: '',
-    qrCodeRef: ''
+    officeSelection: '',
+    customOffice: '',
+    roomInput: '',
+    roomChips: []
   });
   const [formError, setFormError] = useState('');
 
+  // Instant "QR Code Ready" pop-up modal after clicking Generate QR
+  const [generatedLocs, setGeneratedLocs] = useState([]);
+
   // Delete Confirmation Modal State
   const [deletingLoc, setDeletingLoc] = useState(null);
+
+  // Active Offices & Departments from Manage Offices
+  const activeOffices = useMemo(() => {
+    return (orgUnits || [])
+      .filter((u) => u && !u.isArchived && u.name)
+      .map((u) => String(u.name).trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+  }, [orgUnits]);
 
   // Combine campusLocations with any custom rooms found in requisitions if not present
   const allLocations = useMemo(() => {
@@ -118,6 +176,7 @@ export const PrintLabels = () => {
           bldgShort: 'General',
           floor: req.floor || 'Ground Floor',
           room: req.room || req.location || 'Assigned Room',
+          description: '',
           qrCodeRef: req.qrCodeRef
         });
       }
@@ -125,30 +184,31 @@ export const PrintLabels = () => {
     return Array.from(map.values());
   }, [campusLocations, requisitions]);
 
-  // Unique list of registered buildings for filtering and dropdowns
+  // Deduplicated sorted list of registered building names
   const uniqueBuildings = useMemo(() => {
-    const bldgMap = new Map();
-    allLocations.forEach(loc => {
-      if (loc.building) {
-        if (!bldgMap.has(loc.building)) {
-          bldgMap.set(loc.building, loc.bldgShort || loc.building.split(' ')[0]);
-        }
+    const seen = new Map();
+    allLocations.forEach((loc) => {
+      const name = String(loc.building || '').trim();
+      if (!name) return;
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, name);
       }
     });
-    return Array.from(bldgMap.entries()).map(([name, short]) => ({ name, short }));
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
   }, [allLocations]);
 
-  // Filtered locations based on search and building tabs
+  // Filtered locations based on search and building selection
   const filteredLocations = useMemo(() => {
     return allLocations.filter(loc => {
-      const matchesBldg = selectedBldg === 'all' || 
-        (loc.bldgShort && loc.bldgShort.toLowerCase() === selectedBldg.toLowerCase()) ||
-        (loc.building && loc.building.toLowerCase().includes(selectedBldg.toLowerCase()));
-      
+      const matchesBldg = selectedBldg === 'all' ||
+        String(loc.building || '').trim().toLowerCase() === String(selectedBldg).trim().toLowerCase();
+
       const term = searchTerm.toLowerCase();
       const matchesSearch = !searchTerm ||
         (loc.room && loc.room.toLowerCase().includes(term)) ||
         (loc.building && loc.building.toLowerCase().includes(term)) ||
+        (loc.description && loc.description.toLowerCase().includes(term)) ||
         (loc.qrCodeRef && loc.qrCodeRef.toLowerCase().includes(term)) ||
         (loc.floor && loc.floor.toLowerCase().includes(term));
 
@@ -156,7 +216,18 @@ export const PrintLabels = () => {
     });
   }, [allLocations, selectedBldg, searchTerm]);
 
-  // Dynamic Building Tabs / Options
+  const totalPages = Math.max(1, Math.ceil(filteredLocations.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedLocations = useMemo(() => {
+    const startIdx = (safePage - 1) * pageSize;
+    return filteredLocations.slice(startIdx, startIdx + pageSize);
+  }, [filteredLocations, safePage, pageSize]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [selectedBldg, searchTerm]);
+
+  // Dynamic Building Tabs / Options (deduplicated by building name)
   const bldgTabs = useMemo(() => {
     const tabs = [{
       id: 'all',
@@ -164,30 +235,62 @@ export const PrintLabels = () => {
       count: allLocations.length,
       desc: 'Master directory of all registered facilities, laboratories, and rooms across campus'
     }];
-    uniqueBuildings.forEach(b => {
-      const count = allLocations.filter(l => 
-        l.bldgShort?.toLowerCase() === b.short.toLowerCase() || 
-        l.building?.toLowerCase() === b.name.toLowerCase()
+    uniqueBuildings.forEach(bName => {
+      const count = allLocations.filter(
+        l => String(l.building || '').trim().toLowerCase() === bName.toLowerCase()
       ).length;
       tabs.push({
-        id: b.short || b.name,
-        label: b.name,
+        id: bName,
+        label: bName,
         count,
-        desc: `${count} registered room${count === 1 ? '' : 's'} & facility tags in this structure`
+        desc: `${count} registered room${count === 1 ? '' : 's'} & facility tags in this building`
       });
     });
     return tabs;
   }, [allLocations, uniqueBuildings]);
 
+  // Helper to resolve queued room names in the register modal
+  const queuedRooms = useMemo(() => {
+    const fromInput = String(formData.roomInput || '')
+      .split(',')
+      .map((s) => capitalizeWords(s.trim()))
+      .filter(Boolean);
+    const merged = [...formData.roomChips, ...fromInput];
+    const unique = [];
+    const seen = new Set();
+    merged.forEach((r) => {
+      const k = r.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        unique.push(r);
+      }
+    });
+    return unique;
+  }, [formData.roomChips, formData.roomInput]);
+
+  const resolvedOfficeValue = useMemo(() => {
+    if (formData.officeSelection === '__custom__') {
+      return capitalizeWords(String(formData.customOffice || '').trim());
+    }
+    return String(formData.officeSelection || '').trim();
+  }, [formData.officeSelection, formData.customOffice]);
+
   // Open Modal for New Registration
-  const handleOpenRegister = () => {
+  const handleOpenRegister = (presetBuilding, presetFloor) => {
+    const fallbackBldg =
+      (typeof presetBuilding === 'string' && presetBuilding.trim()) ||
+      (selectedBldg !== 'all' ? selectedBldg : uniqueBuildings[0] || '');
+    const fallbackFloor =
+      (typeof presetFloor === 'string' && presetFloor.trim()) || 'Ground Floor';
+
     setEditingLoc(null);
     setFormData({
-      building: uniqueBuildings[0]?.name || 'Administration Building',
-      bldgShort: uniqueBuildings[0]?.short || 'Admin',
-      floor: 'Ground Floor',
-      room: '',
-      qrCodeRef: ''
+      building: fallbackBldg,
+      floor: fallbackFloor,
+      officeSelection: '',
+      customOffice: '',
+      roomInput: '',
+      roomChips: []
     });
     setFormError('');
     setIsModalOpen(true);
@@ -195,66 +298,115 @@ export const PrintLabels = () => {
 
   // Open Modal for Editing Existing Location
   const handleOpenEdit = (loc) => {
+    const existingDesc = String(loc.description || '').trim();
+    const matchesKnownOffice = existingDesc && activeOffices.includes(existingDesc);
     setEditingLoc(loc);
     setFormData({
       building: loc.building || '',
-      bldgShort: loc.bldgShort || '',
       floor: loc.floor || 'Ground Floor',
-      room: loc.room || '',
-      qrCodeRef: loc.qrCodeRef || ''
+      officeSelection: !existingDesc ? '' : matchesKnownOffice ? existingDesc : '__custom__',
+      customOffice: !existingDesc || matchesKnownOffice ? '' : existingDesc,
+      roomInput: loc.room || '',
+      roomChips: []
     });
     setFormError('');
     setIsModalOpen(true);
   };
 
-  // Auto-generate QR Tag helper
-  const handleAutoGenerateQR = () => {
-    const tag = buildSuggestedQrTag(
-      formData.building,
-      formData.bldgShort,
-      formData.floor,
-      formData.room,
-      allLocations
-    );
-    setFormData(prev => ({ ...prev, qrCodeRef: tag }));
+  const handleAddRoomChips = (rawValue) => {
+    const parts = String(rawValue || '')
+      .split(',')
+      .map((s) => capitalizeWords(s.trim()))
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setFormData((prev) => {
+      const seen = new Set(prev.roomChips.map((c) => c.toLowerCase()));
+      const next = [...prev.roomChips];
+      parts.forEach((p) => {
+        if (!seen.has(p.toLowerCase())) {
+          seen.add(p.toLowerCase());
+          next.push(p);
+        }
+      });
+      return { ...prev, roomChips: next, roomInput: '' };
+    });
+  };
+
+  const handleRemoveRoomChip = (chipToRemove) => {
+    setFormData((prev) => ({
+      ...prev,
+      roomChips: prev.roomChips.filter((c) => c !== chipToRemove)
+    }));
   };
 
   // Submit Register / Edit
   const handleSubmitLocation = (e) => {
     e.preventDefault();
-    if (!formData.building.trim()) {
+    const buildingName = capitalizeWords(String(formData.building || '').trim());
+    if (!buildingName) {
       setFormError('Building name is required.');
       return;
     }
-    if (!formData.room.trim()) {
-      setFormError('Room or Facility Name is required.');
+
+    const officeLabel = resolvedOfficeValue;
+
+    if (editingLoc) {
+      const roomName = capitalizeWords(String(formData.roomInput || '').trim());
+      if (!roomName) {
+        setFormError('Room or Facility Name is required.');
+        return;
+      }
+      const nextQr =
+        editingLoc.qrCodeRef ||
+        buildSuggestedQrTag(buildingName, formData.floor, roomName, allLocations);
+
+      updateCampusLocation(editingLoc.id || editingLoc.qrCodeRef, {
+        building: buildingName,
+        bldgShort: deriveBuildingCode(buildingName),
+        floor: formData.floor,
+        room: roomName,
+        description: officeLabel,
+        qrCodeRef: nextQr
+      });
+      setIsModalOpen(false);
       return;
     }
 
-    const finalQrRef =
-      formData.qrCodeRef.trim() ||
-      buildSuggestedQrTag(
-        formData.building,
-        formData.bldgShort,
-        formData.floor,
-        formData.room,
-        allLocations,
-        { deterministic: true }
-      );
+    // Register mode: support 1 or multiple rooms; if rooms is blank but an
+    // Office was picked, register the Office itself as the location.
+    const roomsToCreate = queuedRooms.length > 0
+      ? queuedRooms
+      : officeLabel
+        ? [officeLabel]
+        : [];
 
-    if (editingLoc) {
-      updateCampusLocation(editingLoc.id || editingLoc.qrCodeRef, {
-        ...formData,
-        qrCodeRef: finalQrRef
-      });
-    } else {
-      addCampusLocation({
-        ...formData,
-        qrCodeRef: finalQrRef
-      });
+    if (roomsToCreate.length === 0) {
+      setFormError('Enter at least one Room (or select an Office) to generate QR code(s).');
+      return;
     }
 
+    const takenInBatch = new Set();
+    const created = roomsToCreate.map((roomName) => {
+      const qrCodeRef = buildSuggestedQrTag(
+        buildingName,
+        formData.floor,
+        roomName,
+        allLocations,
+        takenInBatch
+      );
+      takenInBatch.add(qrCodeRef);
+      return addCampusLocation({
+        building: buildingName,
+        bldgShort: deriveBuildingCode(buildingName),
+        floor: formData.floor,
+        room: roomName,
+        description: officeLabel,
+        qrCodeRef
+      });
+    });
+
     setIsModalOpen(false);
+    setGeneratedLocs(created);
   };
 
   // Confirm Delete
@@ -316,94 +468,56 @@ export const PrintLabels = () => {
     setZoomedLoc(null);
     setBatchPrintLocs([]);
     setSinglePrintLoc(loc);
-    printDocument();
+    const tag = loc.qrCodeRef || loc.room || 'Sticker';
+    printDocument({
+      title: `QR Door Label — ${loc.room || tag}`,
+      filename: `QR-Label_${tag}.pdf`,
+    });
   };
 
-  const handlePrintBatch = () => {
+  const handlePrintBatch = async (opts = {}) => {
     const jobs = selectedTags.size > 0
       ? allLocations.filter((loc) => selectedTags.has(loc.qrCodeRef))
       : filteredLocations;
     if (jobs.length === 0) return;
     setSinglePrintLoc(null);
     setBatchPrintLocs(jobs);
-    printDocument();
-  };
-
-  const handleDownloadQr = async (loc) => {
-    const payload = getSystemQrUrl(loc?.qrCodeRef);
-    if (!payload) return;
-    try {
-      const dataUrl = await generateQrPngDataUrl(payload, {
-        width: 600,
-        margin: 2,
-        errorCorrectionLevel: 'H'
-      });
-      if (!dataUrl) return;
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `QR-${(loc.qrCodeRef || loc.room || 'facility').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch {
-      /* PNG generation failed */
-    }
+    await printDocument({
+      ...opts,
+      title: `ISAT U PDAS — QR Door Labels (${jobs.length})`,
+      filename: `ISATU-PDAS-QR-Labels_${jobs.length}.pdf`,
+    });
   };
 
   return (
     <div>
-      {/* Header */}
-      <div className="page-header">
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <h1 className="page-title">Facility Asset & Location QR Registry</h1>
-            <span style={{
-              background: '#001f9c',
-              color: '#ffffff',
-              fontSize: '11px',
-              fontWeight: '700',
-              padding: '3px 10px',
-              borderRadius: '6px'
-            }}>
-              ISAT U Admin Control
-            </span>
-            <span style={{
-              background: '#eff6ff',
-              color: '#1d4ed8',
-              fontSize: '11px',
-              fontWeight: '700',
-              padding: '3px 10px',
-              borderRadius: '6px',
-              border: '1px solid #bfdbfe'
-            }}>
-              {allLocations.length} Registered Rooms & Facilities
-            </span>
+      <PageHeader
+        breadcrumbs={['Administration', 'Buildings & Room QR']}
+        title="Buildings & Room QR"
+        description={`Admin master control for campus buildings, floors, rooms, and verifiable QR tags (${allLocations.length} registered)`}
+        onBack={onBack}
+        backLabel={backLabel}
+        action={
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => handleOpenRegister()}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <Plus size={16} /> Register Building & Room
+            </button>
+
+            <PrintActionControls
+              onPrint={handlePrintBatch}
+              buttonClassName="btn btn-secondary"
+              showPaperSelect={false}
+              label={`Print ${selectedTags.size > 0 ? `Selected (${selectedTags.size})` : `All (${filteredLocations.length})`}`}
+              disabled={filteredLocations.length === 0}
+            />
           </div>
-          <p className="page-subtitle">
-            Admin master control for campus buildings, floors, rooms, and verifiable physical QR door & equipment tags
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button 
-            type="button" 
-            className="btn btn-primary"
-            onClick={handleOpenRegister}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <Plus size={16} /> Register Building & Room
-          </button>
-
-          <button 
-            type="button" 
-            className="btn btn-secondary" 
-            onClick={handlePrintBatch}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <Printer size={15} /> Print {selectedTags.size > 0 ? `Selected (${selectedTags.size})` : `All (${filteredLocations.length})`}
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Building Filter Dropdown Selector */}
       {(() => {
@@ -518,6 +632,7 @@ export const PrintLabels = () => {
                       type="button"
                       onClick={() => {
                         setSelectedBldg(tab.id);
+                        setPage(1);
                         setBldgDropdownOpen(false);
                       }}
                       style={{
@@ -583,62 +698,61 @@ export const PrintLabels = () => {
         );
       })()}
 
-      {/* Search & Layout Controls Bar */}
-      <div className="filter-bar" style={{ marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
-        <div className="search-input-wrapper" style={{ flex: '1', minWidth: '260px' }}>
-          <Search size={16} className="search-input-icon" />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search room name, building, floor, or QR tag reference..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
+      {/* Layout Controls Bar */}
+      <div className="filter-bar" style={{ marginBottom: '20px', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          {/* Multi-Select Select All Button */}
+          <button
+            type="button"
+            className="btn btn-sm btn-secondary"
+            onClick={handleSelectAllFiltered}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+          >
+            {selectedTags.size === filteredLocations.length && filteredLocations.length > 0 ? (
+              <CheckSquare size={15} color="currentColor" />
+            ) : (
+              <Square size={15} />
+            )}
+            <span>{selectedTags.size > 0 ? `Selected (${selectedTags.size}/${filteredLocations.length})` : 'Select All'}</span>
+          </button>
+
+          {/* Layout Switcher */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: '600', color: '#475569' }}>
+            <span>View:</span>
+            <button
+              type="button"
+              className={`btn btn-sm ${labelFormat === 'cards' ? 'btn-primary' : 'btn-outline-primary'}`}
+              onClick={() => setLabelFormat('cards')}
+              title="Standard QR Cards"
+            >
+              <LayoutGrid size={14} style={{ marginRight: '4px' }} /> Cards
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${labelFormat === 'sheet' ? 'btn-primary' : 'btn-outline-primary'}`}
+              onClick={() => setLabelFormat('sheet')}
+              title="Compact Printable Sticker Sheet"
+            >
+              <Layers size={14} style={{ marginRight: '4px' }} /> Sticker Sheet
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${labelFormat === 'table' ? 'btn-primary' : 'btn-outline-primary'}`}
+              onClick={() => setLabelFormat('table')}
+              title="Room List"
+            >
+              <TableIcon size={14} style={{ marginRight: '4px' }} /> Database Table
+            </button>
+          </div>
         </div>
 
-        {/* Multi-Select Select All Button */}
-        <button
-          type="button"
-          className="btn btn-sm btn-secondary"
-          onClick={handleSelectAllFiltered}
-          style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-        >
-          {selectedTags.size === filteredLocations.length && filteredLocations.length > 0 ? (
-            <CheckSquare size={15} color="#001f9c" />
-          ) : (
-            <Square size={15} />
-          )}
-          <span>{selectedTags.size > 0 ? `Selected (${selectedTags.size}/${filteredLocations.length})` : 'Select All'}</span>
-        </button>
-
-        {/* Layout Switcher */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px', fontWeight: '600', color: '#475569' }}>
-          <span>View:</span>
-          <button
-            type="button"
-            className={`btn btn-sm ${labelFormat === 'cards' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setLabelFormat('cards')}
-            title="Standard QR Cards"
-          >
-            <LayoutGrid size={14} style={{ marginRight: '4px' }} /> Cards
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${labelFormat === 'sheet' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setLabelFormat('sheet')}
-            title="Compact Printable Sticker Sheet"
-          >
-            <Layers size={14} style={{ marginRight: '4px' }} /> Sticker Sheet
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${labelFormat === 'table' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setLabelFormat('table')}
-            title="Asset Registry Table"
-          >
-            <TableIcon size={14} style={{ marginRight: '4px' }} /> Database Table
-          </button>
-        </div>
+        <ListSearchField
+          value={localSearch}
+          onChange={setLocalSearch}
+          placeholder="Search building, floor, room, QR tag…"
+          ariaLabel="Search campus locations"
+          style={{ flex: '1 1 240px', maxWidth: '320px' }}
+        />
       </div>
 
       {/* Main Content Area */}
@@ -651,7 +765,7 @@ export const PrintLabels = () => {
           <p style={{ fontSize: '13px', maxWidth: '420px', margin: '0 auto 16px auto' }}>
             No registered rooms match your search query or selected building tab.
           </p>
-          <button type="button" className="btn btn-primary" onClick={handleOpenRegister}>
+          <button type="button" className="btn btn-primary" onClick={() => handleOpenRegister()}>
             <Plus size={15} /> Register New Room / Building
           </button>
         </div>
@@ -663,8 +777,8 @@ export const PrintLabels = () => {
               <thead>
                 <tr style={{ background: 'var(--bg-sunken)', borderBottom: '2px solid #e2e8f0', textAlign: 'left', color: '#475569', fontWeight: '700' }}>
                   <th style={{ padding: '12px 14px', width: '40px' }}>
-                    <input 
-                      type="checkbox" 
+                    <input
+                      type="checkbox"
                       checked={selectedTags.size === filteredLocations.length && filteredLocations.length > 0}
                       onChange={handleSelectAllFiltered}
                     />
@@ -678,17 +792,17 @@ export const PrintLabels = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredLocations.map((loc, idx) => (
-                  <tr 
+                {pagedLocations.map((loc, idx) => (
+                  <tr
                     key={loc.id || loc.qrCodeRef || idx}
-                    style={{ 
+                    style={{
                       borderBottom: '1px solid #f1f5f9',
                       background: selectedTags.has(loc.qrCodeRef) ? '#f0f9ff' : idx % 2 === 0 ? '#ffffff' : '#fafafa'
                     }}
                   >
                     <td style={{ padding: '12px 14px' }}>
-                      <input 
-                        type="checkbox" 
+                      <input
+                        type="checkbox"
                         checked={selectedTags.has(loc.qrCodeRef)}
                         onChange={() => toggleSelectTag(loc.qrCodeRef)}
                       />
@@ -719,7 +833,13 @@ export const PrintLabels = () => {
                       </div>
                     </td>
                     <td style={{ padding: '12px 14px', fontWeight: '700', color: '#0f172a' }}>
-                      {loc.room}
+                      <div>{loc.room}</div>
+                      {loc.description && (
+                        <div style={{ fontSize: '11.5px', fontWeight: '500', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
+                          <Briefcase size={11} color="#001f9c" />
+                          <span>{loc.description}</span>
+                        </div>
+                      )}
                     </td>
                     <td style={{ padding: '12px 14px', color: '#334155' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -738,43 +858,40 @@ export const PrintLabels = () => {
                         {loc.qrCodeRef}
                       </code>
                     </td>
-                    <td style={{ padding: '12px 14px', textAlign: 'right' }}>
-                      <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                    <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div className="table-actions">
                         <button
                           type="button"
-                          className="btn-icon"
+                          className="btn btn-primary btn-sm"
                           title="Print this QR sticker"
                           onClick={() => handlePrintSingle(loc)}
-                          style={{ padding: '6px', borderRadius: '6px', border: '1px solid #bfdbfe', background: '#eff6ff', cursor: 'pointer', color: '#001f9c' }}
                         >
-                          <Printer size={14} />
+                          <Printer size={13} /> Print
                         </button>
                         <button
                           type="button"
-                          className="btn-icon"
+                          className="btn btn-secondary btn-sm"
                           title="Copy QR Tag"
                           onClick={() => handleCopyTag(loc.qrCodeRef)}
-                          style={{ padding: '6px', borderRadius: '6px', border: '1px solid #e2e8f0', background: '#ffffff', cursor: 'pointer' }}
                         >
-                          {copiedTag === loc.qrCodeRef ? <Check size={14} color="#059669" /> : <Copy size={14} color="#64748b" />}
+                          {copiedTag === loc.qrCodeRef ? <Check size={13} color="currentColor" /> : <Copy size={13} />}
+                          {copiedTag === loc.qrCodeRef ? 'Copied' : 'Copy'}
                         </button>
                         <button
                           type="button"
-                          className="btn-icon"
+                          className="btn btn-secondary btn-sm"
                           title="Edit Building/Room"
                           onClick={() => handleOpenEdit(loc)}
-                          style={{ padding: '6px', borderRadius: '6px', border: '1px solid #dbeafe', background: '#eff6ff', cursor: 'pointer', color: '#1d4ed8' }}
                         >
-                          <Edit2 size={14} />
+                          <Edit2 size={13} /> Edit
                         </button>
                         <button
                           type="button"
-                          className="btn-icon"
+                          className="btn btn-danger-outline btn-sm"
                           title="Delete Location"
                           onClick={() => setDeletingLoc(loc)}
-                          style={{ padding: '6px', borderRadius: '6px', border: '1px solid #fee2e2', background: '#fef2f2', cursor: 'pointer', color: '#dc2626' }}
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={13} /> Delete
                         </button>
                       </div>
                     </td>
@@ -788,12 +905,12 @@ export const PrintLabels = () => {
         /* Cards or Sticker Sheet Grid View */
         <div style={{
           display: 'grid',
-          gridTemplateColumns: labelFormat === 'sheet' 
-            ? 'repeat(auto-fill, minmax(270px, 1fr))' 
-            : 'repeat(auto-fill, minmax(330px, 1fr))',
+          gridTemplateColumns: labelFormat === 'sheet'
+            ? 'repeat(auto-fill, minmax(min(270px, 100%), 1fr))'
+            : 'repeat(auto-fill, minmax(min(330px, 100%), 1fr))',
           gap: labelFormat === 'sheet' ? '12px' : '18px'
         }}>
-          {filteredLocations.map(loc => {
+          {pagedLocations.map(loc => {
             const isSelected = selectedTags.has(loc.qrCodeRef);
             return (
               <div
@@ -813,20 +930,20 @@ export const PrintLabels = () => {
                   transition: 'all 0.15s ease'
                 }}
               >
-                {/* Header Badge */}
+                {/* Card Selection Strip */}
                 <div style={{
-                  background: '#001f9c',
-                  color: '#ffffff',
+                  borderBottom: '1px solid #e2e8f0',
                   margin: labelFormat === 'sheet' ? '-16px -16px 12px -16px' : '-20px -20px 14px -20px',
-                  padding: '8px 12px',
+                  padding: '8px 14px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  fontSize: '11px',
-                  fontWeight: '800',
-                  letterSpacing: '0.04em'
+                  fontSize: '11.5px',
+                  fontWeight: '700',
+                  color: '#475569',
+                  background: 'var(--bg-sunken)'
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer', margin: 0 }}>
                     <input
                       type="checkbox"
                       checked={isSelected}
@@ -834,10 +951,10 @@ export const PrintLabels = () => {
                       style={{ cursor: 'pointer' }}
                       title="Select for print"
                     />
-                    <span>ISAT U DUMANGAS CAMPUS</span>
-                  </div>
-                  <span style={{ background: '#f59e0b', color: '#0f172a', padding: '1px 6px', borderRadius: '4px', fontSize: '9.5px', fontWeight: '800' }}>
-                    PDAS FIXIT
+                    <span>{loc.building}</span>
+                  </label>
+                  <span style={{ fontSize: '11px', color: '#64748b', fontWeight: '600' }}>
+                    {loc.floor}
                   </span>
                 </div>
 
@@ -898,6 +1015,12 @@ export const PrintLabels = () => {
                       <MapPin size={12} color="#3b82f6" style={{ flexShrink: 0 }} />
                       <span>{loc.floor}</span>
                     </div>
+                    {loc.description && (
+                      <div style={{ fontSize: '11px', color: '#001f9c', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: '600' }}>
+                        <Briefcase size={11} color="#001f9c" style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{loc.description}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -914,7 +1037,7 @@ export const PrintLabels = () => {
                   <span style={{ display: 'flex', alignItems: 'center', gap: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <Tag size={12} color="#001f9c" /> Tag: <strong style={{ color: '#001f9c' }}>{loc.qrCodeRef}</strong>
                   </span>
-                  
+
                   {/* Admin Quick Buttons */}
                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                     <button
@@ -939,7 +1062,7 @@ export const PrintLabels = () => {
                       onClick={() => handleCopyTag(loc.qrCodeRef)}
                       style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: '3px', color: '#64748b' }}
                     >
-                      {copiedTag === loc.qrCodeRef ? <Check size={13} color="#059669" /> : <Copy size={13} />}
+                      {copiedTag === loc.qrCodeRef ? <Check size={13} color="currentColor" /> : <Copy size={13} />}
                     </button>
                     <button
                       type="button"
@@ -965,12 +1088,29 @@ export const PrintLabels = () => {
         </div>
       )}
 
+      {filteredLocations.length > 0 && (
+        <div style={{ marginTop: '18px' }}>
+          <Pagination
+            page={safePage}
+            totalPages={totalPages}
+            total={filteredLocations.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            itemLabel="locations"
+          />
+        </div>
+      )}
+
       {/* MODAL: Register / Edit Campus Building & Room */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title={editingLoc ? "Edit Registered Building & Room" : "Register New Campus Building & Room"}
-        maxWidth="600px"
+        title={editingLoc ? "Edit Registered Building & Room" : "Register Building & Generate QR"}
+        maxWidth="540px"
       >
         <form onSubmit={handleSubmitLocation}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -980,217 +1120,143 @@ export const PrintLabels = () => {
               </div>
             )}
 
-            {/* Building Name & Short Code */}
-            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-              <div>
-                <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
-                  Building Full Name *
-                </label>
+            {/* 1. Building */}
+            <div>
+              <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
+                Building *
+              </label>
+              <input
+                type="text"
+                list="campus-buildings-datalist"
+                className="form-input"
+                placeholder="Pick existing or type a new building (e.g. Technology Building)"
+                value={formData.building}
+                onChange={(e) => setFormData(prev => ({ ...prev, building: capitalizeWords(e.target.value) }))}
+                required
+              />
+              <datalist id="campus-buildings-datalist">
+                {uniqueBuildings.map((bName) => (
+                  <option key={bName} value={bName} />
+                ))}
+              </datalist>
+            </div>
+
+            {/* 2. Floor Level */}
+            <div>
+              <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
+                Floor Level *
+              </label>
+              <select
+                className="form-select"
+                value={formData.floor}
+                onChange={(e) => setFormData(prev => ({ ...prev, floor: e.target.value }))}
+              >
+                {FLOOR_OPTIONS.map((flr) => (
+                  <option key={flr} value={flr}>{flr}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* 3. Office / Department (Optional) */}
+            <div>
+              <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
+                Office / Department <span style={{ fontWeight: '500', color: 'var(--text-muted)' }}>(Optional)</span>
+              </label>
+              <select
+                className="form-select"
+                value={formData.officeSelection}
+                onChange={(e) => setFormData(prev => ({ ...prev, officeSelection: e.target.value }))}
+              >
+                <option value="">None / General Campus Room</option>
+                {activeOffices.map((officeName) => (
+                  <option key={officeName} value={officeName}>{officeName}</option>
+                ))}
+                <option value="__custom__">+ Type Custom Office Name...</option>
+              </select>
+              {formData.officeSelection === '__custom__' && (
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="e.g. Technology Building"
-                  value={formData.building}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFormData(prev => ({ 
-                      ...prev, 
-                      building: val,
-                      bldgShort: prev.bldgShort || val.split(' ')[0]
-                    }));
-                  }}
-                  required
+                  style={{ marginTop: '8px' }}
+                  placeholder="e.g. Registrar Office, Dean's Office"
+                  value={formData.customOffice}
+                  onChange={(e) => setFormData(prev => ({ ...prev, customOffice: capitalizeWords(e.target.value) }))}
                 />
-                {/* Quick Select from existing */}
-                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '6px' }}>
-                  <span style={{ fontSize: '11px', color: '#64748b' }}>Quick select:</span>
-                  {uniqueBuildings.map(b => (
-                    <button
-                      key={b.name}
-                      type="button"
-                      onClick={() => setFormData(prev => ({ ...prev, building: b.name, bldgShort: b.short }))}
+              )}
+            </div>
+
+            {/* 4. Rooms (single or multiple comma-separated / Enter chips) */}
+            <div>
+              <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
+                {editingLoc ? 'Room / Facility Name *' : 'Rooms'}
+              </label>
+
+              {!editingLoc && formData.roomChips.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
+                  {formData.roomChips.map((chip) => (
+                    <span
+                      key={chip}
                       style={{
-                        background: 'var(--bg-muted)',
-                        border: '1px solid #e2e8f0',
-                        borderRadius: '4px',
-                        padding: '1px 6px',
-                        fontSize: '10.5px',
-                        cursor: 'pointer',
-                        color: '#1e293b'
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '4px 10px',
+                        borderRadius: '99px',
+                        background: '#eff6ff',
+                        color: '#001f9c',
+                        border: '1px solid #bfdbfe',
+                        fontSize: '12px',
+                        fontWeight: '700'
                       }}
                     >
-                      {b.short || b.name.slice(0, 10)}
-                    </button>
+                      <span>{chip}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRoomChip(chip)}
+                        aria-label={`Remove ${chip}`}
+                        style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', color: '#1d4ed8', display: 'flex' }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
                   ))}
                 </div>
-              </div>
+              )}
 
-              <div>
-                <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
-                  Short Code *
-                </label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. CEA, ADMIN, CICT"
-                  value={formData.bldgShort}
-                  onChange={(e) => setFormData(prev => ({ ...prev, bldgShort: e.target.value.toUpperCase() }))}
-                  required
-                />
-              </div>
-            </div>
-
-            {/* Floor Level */}
-            <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-              <div>
-                <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
-                  Floor Level *
-                </label>
-                <select
-                  className="form-select"
-                  value={formData.floor}
-                  onChange={(e) => setFormData(prev => ({ ...prev, floor: e.target.value }))}
-                >
-                  <option value="Ground Floor">Ground Floor</option>
-                  <option value="1st Floor">1st Floor</option>
-                  <option value="2nd Floor">2nd Floor</option>
-                  <option value="3rd Floor">3rd Floor</option>
-                  <option value="4th Floor">4th Floor</option>
-                  <option value="Basement">Basement</option>
-                  <option value="Roof Deck / Penthouse">Roof Deck / Penthouse</option>
-                  <option value="Outdoor Facility">Outdoor Facility</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', marginBottom: '4px', display: 'block' }}>
-                  Room / Facility Name *
-                </label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. Room 302 Electronics Lab, Dean Office"
-                  value={formData.room}
-                  onChange={(e) => setFormData(prev => ({ ...prev, room: e.target.value }))}
-                  required
-                />
-              </div>
-            </div>
-
-            {/* QR Tag Reference & Auto Generate */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                <label className="form-label" style={{ fontWeight: '700', fontSize: '12.5px', margin: 0 }}>
-                  QR Code Reference Tag
-                </label>
-                <button
-                  type="button"
-                  onClick={handleAutoGenerateQR}
-                  style={{
-                    background: '#eff6ff',
-                    color: '#1d4ed8',
-                    border: '1px solid #bfdbfe',
-                    borderRadius: '4px',
-                    padding: '2px 8px',
-                    fontSize: '11px',
-                    fontWeight: '700',
-                    cursor: 'pointer'
-                  }}
-                >
-                  Generate tag
-                </button>
-              </div>
               <input
                 type="text"
                 className="form-input"
-                placeholder="e.g. ISATU-CEA-3-302"
-                value={formData.qrCodeRef}
-                onChange={(e) => setFormData(prev => ({ ...prev, qrCodeRef: e.target.value.toUpperCase() }))}
+                placeholder={editingLoc ? 'e.g. Room 302 Electronics Lab' : 'e.g. Room 101, Room 102 (press Enter or comma to add multiple)'}
+                value={formData.roomInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!editingLoc && val.includes(',')) {
+                    const parts = val.split(',');
+                    const completed = parts.slice(0, -1).join(',');
+                    const trailing = parts[parts.length - 1];
+                    handleAddRoomChips(completed);
+                    setFormData(prev => ({ ...prev, roomInput: trailing }));
+                  } else {
+                    setFormData(prev => ({ ...prev, roomInput: val }));
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (!editingLoc && e.key === 'Enter' && formData.roomInput.trim()) {
+                    e.preventDefault();
+                    handleAddRoomChips(formData.roomInput);
+                  }
+                }}
+                required={Boolean(editingLoc)}
               />
-              <p style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
-                This unique QR tag will be embedded into the physical camera scanning matrix and official QF-PDAS-DC-01 request documents.
-              </p>
+              {!editingLoc && (
+                <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '5px', marginBottom: 0 }}>
+                  QR tags are generated automatically when you click <strong>Generate QR</strong>. Leave Rooms blank if registering the Office itself.
+                </p>
+              )}
             </div>
 
-            {/* Live Visual Label Preview Box */}
-            {(() => {
-              const effectivePreviewTag = (formData.qrCodeRef || '').trim() || (
-                formData.room.trim() || formData.building.trim()
-                  ? buildSuggestedQrTag(
-                      formData.building,
-                      formData.bldgShort,
-                      formData.floor,
-                      formData.room,
-                      allLocations,
-                      { deterministic: true }
-                    )
-                  : ''
-              );
-              return (
-                <div style={{
-                  background: 'var(--bg-sunken)',
-                  border: '1.5px dashed #cbd5e1',
-                  borderRadius: '10px',
-                  padding: '14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '14px'
-                }}>
-                  <div style={{
-                    background: '#ffffff',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    padding: '8px',
-                    textAlign: 'center',
-                    minWidth: '74px'
-                  }}>
-                    {effectivePreviewTag ? (
-                      <RealQrCode
-                        value={getSystemQrUrl(effectivePreviewTag)}
-                        size={56}
-                        margin={1}
-                        level="M"
-                        title="QR tag preview"
-                        style={{ margin: '0 auto' }}
-                      />
-                    ) : (
-                      <div style={{
-                        width: 56,
-                        height: 56,
-                        border: '1px dashed #cbd5e1',
-                        borderRadius: '6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: '9px',
-                        fontWeight: '700',
-                        color: '#64748b',
-                        padding: '4px',
-                        margin: '0 auto'
-                      }}>
-                        Enter room
-                      </div>
-                    )}
-                    <div style={{ fontSize: '8px', fontWeight: '800', color: '#64748b', marginTop: '2px' }}>PREVIEW</div>
-                  </div>
-                  <div style={{ minWidth: 0, flex: '1 1 160px', overflowWrap: 'anywhere' }}>
-                    <div style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a' }}>
-                      {formData.room || 'Room / Laboratory Name'}
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                      {formData.building || 'Building Name'} • {formData.floor}
-                    </div>
-                    <div style={{ fontSize: '11px', fontWeight: '700', color: '#001f9c', marginTop: '4px' }}>
-                      TAG: <code>{effectivePreviewTag || 'ISATU-AUTO-GEN'}</code>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
             {/* Modal Actions */}
-            <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+            <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1202,11 +1268,162 @@ export const PrintLabels = () => {
                 type="submit"
                 className="btn btn-primary"
               >
-                {editingLoc ? "Save Changes" : "Register Location"}
+                {editingLoc
+                  ? 'Save Changes'
+                  : queuedRooms.length > 1
+                    ? `Generate ${queuedRooms.length} QR Codes`
+                    : 'Generate QR'}
               </button>
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* MODAL: Instant "QR Code Ready" Pop-Up */}
+      <Modal
+        isOpen={generatedLocs.length > 0}
+        onClose={() => setGeneratedLocs([])}
+        title={generatedLocs.length > 1 ? `${generatedLocs.length} QR Codes Generated` : 'QR Code Ready'}
+        maxWidth={generatedLocs.length > 1 ? '680px' : '460px'}
+      >
+        {generatedLocs.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: generatedLocs.length > 1 ? 'repeat(auto-fit, minmax(240px, 1fr))' : '1fr',
+              gap: '14px',
+              maxHeight: '55vh',
+              overflowY: 'auto',
+              padding: '2px'
+            }}>
+              {generatedLocs.map((loc) => (
+                <div
+                  key={loc.qrCodeRef || loc.id}
+                  style={{
+                    border: '2px solid #001f9c',
+                    borderRadius: '14px',
+                    padding: '16px',
+                    background: 'var(--bg-card)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '10px',
+                    textAlign: 'center'
+                  }}
+                >
+                  <div style={{ background: '#ffffff', padding: '8px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
+                    <RealQrCode
+                      value={getSystemQrUrl(loc.qrCodeRef)}
+                      size={generatedLocs.length > 1 ? 132 : 176}
+                      margin={2}
+                      level="H"
+                      title={`QR Code - ${loc.room}`}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--text-primary)' }}>{loc.room}</div>
+                    {loc.description && (
+                      <div style={{ fontSize: '12px', color: '#001f9c', fontWeight: '700', marginTop: '2px' }}>
+                        {loc.description}
+                      </div>
+                    )}
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      {loc.building} · {loc.floor}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <code style={{
+                      fontSize: '11.5px',
+                      fontWeight: '800',
+                      padding: '3px 8px',
+                      borderRadius: '6px',
+                      background: '#eff6ff',
+                      color: '#001f9c',
+                      border: '1px solid #bfdbfe'
+                    }}>
+                      {loc.qrCodeRef}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => handleCopyTag(loc.qrCodeRef)}
+                      title="Copy QR Tag"
+                      style={{ padding: '4px 7px' }}
+                    >
+                      {copiedTag === loc.qrCodeRef ? <Check size={13} color="currentColor" /> : <Copy size={13} />}
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => handlePrintSingle(loc)}
+                      style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                    >
+                      <Printer size={13} /> Print
+                    </button>
+                  </div>
+                  {setPendingScannedLocation && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => {
+                        setGeneratedLocs([]);
+                        setPendingScannedLocation(loc);
+                      }}
+                      style={{ width: '100%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                    >
+                      <span>Create Request with This QR</span>
+                      <ArrowRight size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', borderTop: '1px solid var(--border-subtle)', paddingTop: '12px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  const last = generatedLocs[0];
+                  setGeneratedLocs([]);
+                  handleOpenRegister(last?.building, last?.floor);
+                }}
+              >
+                <Plus size={14} style={{ marginRight: '5px' }} /> Register Another
+              </button>
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {generatedLocs.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setSinglePrintLoc(null);
+                      setBatchPrintLocs(generatedLocs);
+                      printDocument({
+                        title: `ISAT U PDAS — QR Door Labels (${generatedLocs.length})`,
+                        filename: `ISATU-PDAS-QR-Labels_${generatedLocs.length}.pdf`,
+                      });
+                    }}
+                  >
+                    <Printer size={14} style={{ marginRight: '5px' }} /> Print All ({generatedLocs.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setGeneratedLocs([])}
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* MODAL: QR Zoom / View & Print Preview */}
@@ -1319,18 +1536,25 @@ export const PrintLabels = () => {
                 onClick={() => handlePrintSingle(zoomedLoc)}
                 style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' }}
               >
-                <Printer size={15} /> Print QR Sticker
+                <Printer size={15} /> Print
               </button>
+            </div>
+
+            {setPendingScannedLocation && (
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => handleDownloadQr(zoomedLoc)}
-                disabled={!zoomedLoc?.qrCodeRef}
-                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' }}
+                onClick={() => {
+                  const target = zoomedLoc;
+                  setZoomedLoc(null);
+                  setPendingScannedLocation(target);
+                }}
+                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '7px' }}
               >
-                <Download size={15} /> Download PNG
+                <span>Create Request with This QR</span>
+                <ArrowRight size={15} />
               </button>
-            </div>
+            )}
 
             <button
               type="button"
@@ -1348,7 +1572,7 @@ export const PrintLabels = () => {
       <Modal
         isOpen={!!deletingLoc}
         onClose={() => setDeletingLoc(null)}
-        title="Remove Facility Asset from Registry?"
+        title="Remove Room / Building?"
         maxWidth="460px"
       >
         <div>
@@ -1384,6 +1608,6 @@ export const PrintLabels = () => {
           locations={singlePrintLoc ? [singlePrintLoc] : batchPrintLocs}
         />
       </PrintPortal>
-    </div>
+    </div >
   );
 };

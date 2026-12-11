@@ -279,9 +279,15 @@ test('writes that notify and audit do so inside the transaction', () => {
 
 test('the notification fan-out is one statement, not one per recipient', () => {
   // Previously 1 + N round trips, run while the caller held a FOR UPDATE lock.
+  // Fan-out now lives in the shared notificationService.notifyUsers() helper.
+  const notificationService = read('backend', 'src', 'utils', 'notificationService.js');
   assert.ok(
-    /INSERT INTO notifications \(user_id, title, message, link\) VALUES \$\{placeholders\}/.test(requisitionRoutes),
-    'the multi-recipient insert is missing'
+    /INSERT INTO notifications \(user_id, title, message, link\) VALUES \$\{placeholders\}/.test(notificationService),
+    'the multi-recipient insert is missing in notificationService.js'
+  );
+  assert.ok(
+    /notifyUsers\(conn,\s*userIds/.test(requisitionRoutes),
+    'requisitionRoutes must delegate fan-out to notificationService.notifyUsers'
   );
   const loops = [...requisitionRoutes.matchAll(/for \(const \w+ of (admins|supervisors|approvers)\)/g)];
   assert.equal(loops.length, 0, 'a per-recipient notification loop is still present');

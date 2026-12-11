@@ -8,7 +8,7 @@ export const StatCard = ({ type, title, value, onClick }) => {
         return {
           icon: <Inbox size={24} strokeWidth={2.2} />,
           colorClass: 'blue',
-          defaultTitle: 'TOTAL REQUEST',
+          defaultTitle: 'Total Requests',
         };
       case 'pending':
         return {
@@ -20,19 +20,19 @@ export const StatCard = ({ type, title, value, onClick }) => {
         return {
           icon: <TrendingUp size={24} strokeWidth={2.2} />,
           colorClass: 'sky',
-          defaultTitle: 'ONGOING WORK ORDERS',
+          defaultTitle: 'Ongoing Work',
         };
       case 'completed':
         return {
           icon: <CheckCircle2 size={24} strokeWidth={2.2} />,
           colorClass: 'emerald',
-          defaultTitle: 'COMPLETED REPAIRS',
+          defaultTitle: 'Completed',
         };
       case 'replacement':
         return {
           icon: <AlertTriangle size={24} strokeWidth={2.2} />,
           colorClass: 'rose',
-          defaultTitle: 'REPLACEMENT & DISPOSAL',
+          defaultTitle: 'Asset Replacement',
         };
       default:
         return {

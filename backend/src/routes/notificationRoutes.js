@@ -39,6 +39,20 @@ router.get('/', async (req, res) => {
   }
 });
 
+// PUT /api/notifications/read-all (registered before parameterized /:id/read)
+router.put('/read-all', async (req, res) => {
+  try {
+    await pool.query(
+      'UPDATE notifications SET is_read = TRUE WHERE user_id = ? AND is_archived = FALSE',
+      [req.user.id]
+    );
+    res.json({ message: 'All notifications marked as read.' });
+  } catch (err) {
+    console.error('PUT /notifications/read-all error:', err);
+    res.status(500).json({ message: 'Failed to update notifications.' });
+  }
+});
+
 // PUT /api/notifications/:id/read
 router.put('/:id/read', async (req, res) => {
   try {
@@ -53,20 +67,6 @@ router.put('/:id/read', async (req, res) => {
   } catch (err) {
     console.error('PUT /notifications/:id/read error:', err);
     res.status(500).json({ message: 'Failed to update notification.' });
-  }
-});
-
-// PUT /api/notifications/read-all
-router.put('/read-all', async (req, res) => {
-  try {
-    await pool.query(
-      'UPDATE notifications SET is_read = TRUE WHERE user_id = ? AND is_archived = FALSE',
-      [req.user.id]
-    );
-    res.json({ message: 'All notifications marked as read.' });
-  } catch (err) {
-    console.error('PUT /notifications/read-all error:', err);
-    res.status(500).json({ message: 'Failed to update notifications.' });
   }
 });
 
@@ -121,10 +121,15 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// DELETE /api/notifications — clear all of the user's notifications
+// DELETE /api/notifications — clear user's notifications (?scope=inbox clears active inbox only)
 router.delete('/', async (req, res) => {
   try {
-    await pool.query('DELETE FROM notifications WHERE user_id = ?', [req.user.id]);
+    const scope = String(req.query.scope || '').toLowerCase();
+    if (scope === 'inbox') {
+      await pool.query('DELETE FROM notifications WHERE user_id = ? AND is_archived = FALSE', [req.user.id]);
+    } else {
+      await pool.query('DELETE FROM notifications WHERE user_id = ?', [req.user.id]);
+    }
     res.json({ message: 'All notifications cleared.' });
   } catch (err) {
     console.error('DELETE /notifications error:', err);

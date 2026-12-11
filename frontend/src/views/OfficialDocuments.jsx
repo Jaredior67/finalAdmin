@@ -1,9 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
-  Printer,
   Eye,
-  Search,
   X,
   CheckCircle2,
   Clock,
@@ -13,54 +11,84 @@ import {
   RotateCcw,
   Save,
   Check,
-  Sparkles,
   Move,
-  Archive
+  CheckSquare
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { Modal } from '../components/common/Modal';
+import { SelectionActionBar } from '../components/common/SelectionActionBar';
 import { JobRequestFormOverlay } from '../components/common/JobRequestFormOverlay';
 import { JobRequestPrintSheet } from '../components/common/JobRequestPrintSheet';
 import { ClientSatisfactionPrintSheet } from '../components/common/ClientSatisfactionPrintSheet';
 import { PrintPortal } from '../components/common/PrintPortal';
-import { printDocument } from '../utils/print';
+import { PrintActionControls } from '../components/common/PrintActionControls';
 import { LiveDocumentCanvasEditor } from '../components/common/LiveDocumentCanvasEditor';
 import { PageHeader } from '../components/common/PageHeader';
 import { CategoryPill } from '../components/common/StatusBadge';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { useOptionalToast } from '../components/ui/Toast';
+import { TableSkeleton, useDelayedLoading } from '../components/common/Skeleton';
+import { ListSearchField } from '../components/common/ListSearchField';
+import { Pagination } from '../components/ui/Pagination';
 
-export const OfficialDocuments = () => {
+export const OfficialDocuments = ({ onBack, backLabel }) => {
   const {
     requisitions,
+    isLoadingRequisitions,
     archiveRequisition,
     updateRequisitionForm,
     ticketSearch,
     setTicketSearch,
     evaluations,
-    formTemplateConfig,
     updateFormTemplateConfig,
     resetFormTemplateConfig,
-    csmTemplateConfig,
     updateCsmTemplateConfig,
     resetCsmTemplateConfig
   } = useData();
+  const toastCtx = useOptionalToast();
+  const toast = toastCtx?.toast;
 
   const { currentUser, isAdmin, isSuperAdmin, isCampusAdmin, isMaintenance } = useAuth();
 
-  // Top Tabs: 'job-requests' | 'csm-feedback'
+  // Active view locked to Job Request Forms (CSM feedback removed)
   const [activeDocType, setActiveDocType] = useState('job-requests');
+
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('fixit_official_docs_type', 'job-requests');
+      }
+    } catch { }
+  }, []);
 
   // Search and Filters
   const [localSearch, setLocalSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  useEffect(() => { setPage(1); }, [activeDocType, localSearch, ticketSearch, categoryFilter, statusFilter]);
 
   // Job Request Modals
   const [selectedDocReq, setSelectedDocReq] = useState(requisitions[0] || null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
-  const [archiveTarget, setArchiveTarget] = useState(null);
+  const [isSelectingDocs, setIsSelectingDocs] = useState(false);
+  const [selectedDocIds, setSelectedDocIds] = useState([]);
+  const [isBulkArchiveOpen, setIsBulkArchiveOpen] = useState(false);
+  const [isBulkArchiving, setIsBulkArchiving] = useState(false);
+
+  const toggleDocSelection = (id) => {
+    const key = String(id);
+    setSelectedDocIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const exitDocSelection = () => {
+    setIsSelectingDocs(false);
+    setSelectedDocIds([]);
+  };
 
   // CSM Print Modal
   const [selectedCsmRecord, setSelectedCsmRecord] = useState(null);
@@ -91,11 +119,6 @@ export const OfficialDocuments = () => {
 
   const canPrint = !isMaintenance && (isAdmin || isCampusAdmin || isRequester);
 
-  const handleSearchChange = (val) => {
-    setLocalSearch(val);
-    if (setTicketSearch) setTicketSearch(val);
-  };
-
   const handleClearFilters = () => {
     setLocalSearch('');
     if (setTicketSearch) setTicketSearch('');
@@ -104,16 +127,6 @@ export const OfficialDocuments = () => {
   };
 
   const openPreview = (r) => { setSelectedDocReq(r); setIsPreviewOpen(true); };
-  const openEdit = (r) => { setSelectedDocReq(r); setIsEditOpen(true); };
-
-  /* Official documents are generated from job requests, so archiving the
-     document means archiving the underlying request. The old handler posted to
-     /api/documents/:id/archive, which does not exist, and never touched the
-     list — the button silently did nothing. */
-  const archiveDoc = (req) => {
-    if (!canArchiveDocuments) return;
-    setArchiveTarget(req);
-  };
 
   const handleOverlaySave = (edited, printAfter = false) => {
     if (!selectedDocReq) return;
@@ -154,6 +167,7 @@ export const OfficialDocuments = () => {
     return (evaluations || []).filter(e => {
       if (!term) return true;
       return (
+        String(e.docCode || '').toLowerCase().includes(term) ||
         String(e.controlNo || e.reqId || '').toLowerCase().includes(term) ||
         String(e.submittedBy || '').toLowerCase().includes(term) ||
         String(e.serviceAvailed || '').toLowerCase().includes(term) ||
@@ -167,17 +181,7 @@ export const OfficialDocuments = () => {
   const activeDocuments = requisitions.filter(r => !r.isArchived);
   const totalCount = activeDocuments.length;
   const approvedCount = activeDocuments.filter(r => r.status === 'Approved' || r.finalAction?.status === 'Approved').length;
-  const csmCount = (evaluations || []).length;
   const hasActiveFilter = Boolean(activeSearch || categoryFilter !== 'all' || statusFilter !== 'all');
-
-  // Open Manage Forms Modal & initialize drafts
-  const handleOpenManageForms = (formKey = 'job-request') => {
-    setSelectedFormToManage(formKey);
-    setJobFormDraft({ ...formTemplateConfig });
-    setCsmFormDraft({ ...csmTemplateConfig });
-    setSaveSuccessMsg('');
-    setIsManageFormsOpen(true);
-  };
 
   const handleSaveJobForm = () => {
     if (!jobFormDraft) return;
@@ -186,13 +190,10 @@ export const OfficialDocuments = () => {
     setTimeout(() => setSaveSuccessMsg(''), 4000);
   };
 
+  const [resetTemplateTarget, setResetTemplateTarget] = useState(null); // 'job' | 'csm' | null
+
   const handleResetJobForm = () => {
-    if (window.confirm('Reset Job Request template to institutional defaults?')) {
-      const def = resetFormTemplateConfig();
-      setJobFormDraft({ ...def });
-      setSaveSuccessMsg('Job Request Form reset to institutional defaults.');
-      setTimeout(() => setSaveSuccessMsg(''), 4000);
-    }
+    setResetTemplateTarget('job');
   };
 
   const handleSaveCsmForm = () => {
@@ -203,12 +204,22 @@ export const OfficialDocuments = () => {
   };
 
   const handleResetCsmForm = () => {
-    if (window.confirm('Reset Client Satisfaction Measurement template to official standards?')) {
+    setResetTemplateTarget('csm');
+  };
+
+  const confirmResetTemplate = () => {
+    if (resetTemplateTarget === 'job') {
+      const def = resetFormTemplateConfig();
+      setJobFormDraft({ ...def });
+      setSaveSuccessMsg('Job Request Form reset to institutional defaults.');
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
+    } else if (resetTemplateTarget === 'csm') {
       const def = resetCsmTemplateConfig();
       setCsmFormDraft({ ...def });
       setSaveSuccessMsg('Client Satisfaction Measurement form reset to official defaults.');
       setTimeout(() => setSaveSuccessMsg(''), 4000);
     }
+    setResetTemplateTarget(null);
   };
 
   const openCsmPreview = (evaluation) => {
@@ -217,14 +228,26 @@ export const OfficialDocuments = () => {
     setIsCsmPreviewOpen(true);
   };
 
+  const showSkeleton = useDelayedLoading(Boolean(isLoadingRequisitions) && requisitions.length === 0);
+
+  if (showSkeleton) {
+    return (
+      <div className="content-card" style={{ padding: '20px' }}>
+        <TableSkeleton rows={6} cols={6} />
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* Executive Page Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
         <PageHeader
-          breadcrumbs={['Official Documents', 'Forms']}
-          title="Official Documents & Forms"
-          description="Manage, inspect, and generate official facility documents and client feedback forms."
+          breadcrumbs={['Management', 'Official Documents']}
+          title="Official Documents"
+          description="Manage, inspect, and print official facility job request forms."
+          onBack={onBack}
+          backLabel={backLabel}
         />
 
         {canManageForms && (
@@ -241,9 +264,8 @@ export const OfficialDocuments = () => {
               gap: '8px',
               padding: '10px 18px',
               fontWeight: '700',
-              background: 'linear-gradient(135deg, #001f9c 0%, #1e3a8a 100%)',
-              boxShadow: '0 2px 8px rgba(0, 31, 156, 0.25)',
-              border: 'none',
+              background: '#071746',
+              border: '1px solid #071746',
               color: '#ffffff',
               cursor: 'pointer'
             }}
@@ -254,21 +276,23 @@ export const OfficialDocuments = () => {
       </div>
 
       {/* Summary KPI Badges */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #001f9c', borderRadius: '10px', padding: '14px 16px' }}>
+      <div className="role-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+        <button
+          type="button"
+          onClick={() => setActiveDocType('job-requests')}
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #001f9c', borderRadius: '10px', padding: '14px 16px', textAlign: 'left', cursor: 'pointer' }}
+        >
           <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Total Job Request Forms</div>
           <div style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>{totalCount}</div>
-        </div>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #059669', borderRadius: '10px', padding: '14px 16px' }}>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveDocType('job-requests')}
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-subtle, #e2e8f0)', borderLeft: '4px solid #059669', borderRadius: '10px', padding: '14px 16px', textAlign: 'left', cursor: 'pointer' }}
+        >
           <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Approved &amp; Ready</div>
           <div style={{ fontSize: '24px', fontWeight: '800', color: '#059669', marginTop: '2px' }}>{approvedCount}</div>
-        </div>
-        {isAdmin && (
-          <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #f59e0b', borderRadius: '10px', padding: '14px 16px' }}>
-            <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>CSM Feedback Forms</div>
-            <div style={{ fontSize: '24px', fontWeight: '800', color: '#d97706', marginTop: '2px' }}>{csmCount}</div>
-          </div>
-        )}
+        </button>
       </div>
 
       {/* Primary Form Selector Tabs */}
@@ -276,6 +300,7 @@ export const OfficialDocuments = () => {
         <button
           type="button"
           onClick={() => setActiveDocType('job-requests')}
+          title="Quality Form QF-PDAS-DC-01 — Official PDAS Facility Maintenance Job Request Form"
           style={{
             padding: '10px 18px',
             border: 'none',
@@ -295,31 +320,6 @@ export const OfficialDocuments = () => {
             {totalCount}
           </span>
         </button>
-
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setActiveDocType('csm-feedback')}
-            style={{
-              padding: '10px 18px',
-              border: 'none',
-              background: 'none',
-              borderBottom: activeDocType === 'csm-feedback' ? '3px solid #001f9c' : '3px solid transparent',
-              color: activeDocType === 'csm-feedback' ? '#001f9c' : '#64748b',
-              fontWeight: '800',
-              fontSize: '13.5px',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px'
-            }}
-          >
-            <Star size={16} color={activeDocType === 'csm-feedback' ? '#f59e0b' : '#64748b'} /> Client Satisfaction Measurement (QF-HRM-15)
-            <span style={{ fontSize: '11px', background: activeDocType === 'csm-feedback' ? '#fef3c7' : '#f1f5f9', color: activeDocType === 'csm-feedback' ? '#92400e' : '#64748b', padding: '2px 8px', borderRadius: '12px' }}>
-              {csmCount}
-            </span>
-          </button>
-        )}
       </div>
 
       {/* Content Card with Search & Table */}
@@ -334,125 +334,185 @@ export const OfficialDocuments = () => {
                 : `Client Satisfaction Feedback Registry (${filteredEvaluations.length})`}
             </h2>
 
-            {hasActiveFilter && (
-              <button
-                type="button"
-                onClick={handleClearFilters}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '4px',
-                  padding: '5px 10px', background: 'var(--bg-sunken)', color: '#475569',
-                  border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px',
-                  fontWeight: '600', cursor: 'pointer'
-                }}
-              >
-                <X size={13} /> Reset Filters
-              </button>
-            )}
-          </div>
-
-          {/* Search Controls */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', alignItems: 'center' }}>
-            <div style={{ position: 'relative' }}>
-              <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                placeholder={activeDocType === 'job-requests' ? "Search tracking no, requester, location..." : "Search tracking no, evaluated by, service..."}
-                value={activeSearch}
-                onChange={e => handleSearchChange(e.target.value)}
-                style={{
-                  width: '100%', padding: '8px 30px 8px 36px', boxSizing: 'border-box',
-                  borderRadius: '8px', border: '1.5px solid #cbd5e1', background: '#ffffff',
-                  fontSize: '13px'
-                }}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {canArchiveDocuments && activeDocType === 'job-requests' && !isSelectingDocs && filteredRequisitions.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => { setIsSelectingDocs(true); setSelectedDocIds([]); }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <CheckSquare size={14} /> Select
+                </button>
+              )}
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: '4px',
+                    padding: '5px 10px', background: 'var(--bg-sunken)', color: '#475569',
+                    border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px',
+                    fontWeight: '600', cursor: 'pointer'
+                  }}
+                >
+                  <X size={13} /> Reset Filters
+                </button>
+              )}
             </div>
-
-            {activeDocType === 'job-requests' && (
-              <>
-                <select
-                  className="select-filter"
-                  value={categoryFilter}
-                  onChange={e => setCategoryFilter(e.target.value)}
-                  style={{ padding: '8px 30px 8px 12px', height: '38px', minHeight: '38px', borderRadius: '8px', border: '1.5px solid #cbd5e1', background: '#ffffff', fontSize: '13px', width: '100%', boxSizing: 'border-box' }}
-                >
-                  <option value="all">All Trade Categories</option>
-                  <option value="Electrical">Electrical Works</option>
-                  <option value="Carpentry & Masonry">Carpentry &amp; Masonry</option>
-                  <option value="Plumbing">Plumbing</option>
-                  <option value="Air Conditioning">Air Conditioning</option>
-                  <option value="Painting">Painting</option>
-                  <option value="General Services">General Services</option>
-                </select>
-
-                <select
-                  className="select-filter"
-                  value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value)}
-                  style={{ padding: '8px 30px 8px 12px', height: '38px', minHeight: '38px', borderRadius: '8px', border: '1.5px solid #cbd5e1', background: '#ffffff', fontSize: '13px', width: '100%', boxSizing: 'border-box' }}
-                >
-                  <option value="all">All Workflow Statuses</option>
-                  <option value="approved">Approved &amp; Ready</option>
-                  <option value="pending">Pending Review</option>
-                  <option value="in-progress">In Progress</option>
-                  <option value="completed">Completed</option>
-                </select>
-              </>
-            )}
           </div>
+
+          {/* Search the active registry (no global search bar in the header) */}
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <ListSearchField
+              value={localSearch}
+              onChange={setLocalSearch}
+              placeholder="Search tracking no., title, requester…"
+              ariaLabel="Search official documents"
+              style={{ flex: '1 1 auto', maxWidth: '420px' }}
+            />
+          </div>
+
+          {/* Filter Controls */}
+          {activeDocType === 'job-requests' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', alignItems: 'center' }}>
+              <select
+                className="select-filter"
+                value={categoryFilter}
+                onChange={e => setCategoryFilter(e.target.value)}
+                style={{ padding: '8px 30px 8px 12px', height: '38px', minHeight: '38px', borderRadius: '8px', border: '1.5px solid #cbd5e1', background: '#ffffff', fontSize: '13px', width: '100%', boxSizing: 'border-box' }}
+              >
+                <option value="all">All Categories</option>
+                <option value="Electrical">Electrical Works</option>
+                <option value="Carpentry & Masonry">Carpentry &amp; Masonry</option>
+                <option value="Plumbing">Plumbing</option>
+                <option value="Air Conditioning">Air Conditioning</option>
+                <option value="Painting">Painting</option>
+                <option value="General Services">General Services</option>
+              </select>
+
+              <select
+                className="select-filter"
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                style={{ padding: '8px 30px 8px 12px', height: '38px', minHeight: '38px', borderRadius: '8px', border: '1.5px solid #cbd5e1', background: '#ffffff', fontSize: '13px', width: '100%', boxSizing: 'border-box' }}
+              >
+                <option value="all">All Statuses</option>
+                <option value="approved">Approved &amp; Ready</option>
+                <option value="pending">Pending Review</option>
+                <option value="in-progress">In Progress</option>
+                <option value="completed">Completed</option>
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Tab 1: Job Requests Table */}
         {activeDocType === 'job-requests' && (
+          <>
+          {isSelectingDocs && (() => {
+            const visibleKeys = filteredRequisitions.map((r) => String(r.id_raw ?? r.id));
+            const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedDocIds.includes(k));
+            return (
+              <div style={{ padding: '12px 16px 0 16px' }}>
+                <SelectionActionBar
+                  selectedCount={selectedDocIds.length}
+                  totalVisible={visibleKeys.length}
+                  allVisibleSelected={allVisibleSelected}
+                  onToggleSelectAll={() => {
+                    if (allVisibleSelected) {
+                      setSelectedDocIds((prev) => prev.filter((k) => !visibleKeys.includes(k)));
+                    } else {
+                      setSelectedDocIds((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+                    }
+                  }}
+                  onAction={() => setIsBulkArchiveOpen(true)}
+                  onCancel={exitDocSelection}
+                  actionLabel="Archive"
+                  actionVariant="archive"
+                  isBusy={isBulkArchiving}
+                />
+              </div>
+            );
+          })()}
           <div className="table-responsive">
             <table className="data-table data-table-stacked" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
               <thead>
                 <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid #e2e8f0' }}>
-                  <th scope="col" style={{ padding: '10px 12px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>TRACKING NO.</th>
-                  <th scope="col" style={{ padding: '10px 12px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>REQUEST TITLE &amp; LOCATION</th>
-                  <th scope="col" style={{ padding: '10px 12px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>CATEGORY</th>
-                  <th scope="col" style={{ padding: '10px 12px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>REQUESTER</th>
-                  <th scope="col" style={{ padding: '10px 12px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>STATUS</th>
-                  <th scope="col" style={{ padding: '10px 12px', textAlign: 'right', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>ACTION</th>
+                  {isSelectingDocs && <th scope="col" className="selection-checkbox-cell" aria-label="Select document" />}
+                  <th scope="col" style={{ padding: '12px 14px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>TRACKING NO.</th>
+                  <th scope="col" style={{ padding: '12px 14px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase' }}>REQUEST TITLE &amp; LOCATION</th>
+                  <th scope="col" style={{ padding: '12px 14px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>CATEGORY</th>
+                  <th scope="col" style={{ padding: '12px 14px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>REQUESTER</th>
+                  <th scope="col" style={{ padding: '12px 14px', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>STATUS</th>
+                  <th scope="col" style={{ padding: '12px 14px', textAlign: 'right', fontWeight: '700', color: '#475569', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>ACTION</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRequisitions.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '36px', color: '#94a3b8' }}>
+                    <td colSpan={isSelectingDocs ? 7 : 6} style={{ textAlign: 'center', padding: '36px', color: '#94a3b8' }}>
                       No official job request documents match your criteria.
                     </td>
                   </tr>
                 ) : (
-                  filteredRequisitions.map(r => (
+                  filteredRequisitions
+                    .slice((Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))) - 1) * pageSize, Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))) * pageSize)
+                    .map(r => {
+                    const rowKey = String(r.id_raw ?? r.id);
+                    const isChecked = selectedDocIds.includes(rowKey);
+                    return (
                     <tr
                       key={r.id}
-                      style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background 0.15s' }}
-                      onClick={() => openPreview(r)}
-                      onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                      className={isChecked ? 'selection-row-selected' : undefined}
+                      style={{ borderBottom: '1px solid var(--border-subtle, #e2e8f0)', cursor: 'pointer', transition: 'background 0.15s' }}
+                      onClick={() => (isSelectingDocs ? toggleDocSelection(rowKey) : openPreview(r))}
+                      onMouseEnter={(e) => { if (!isChecked) e.currentTarget.style.background = 'var(--bg-hover)'; }}
+                      onMouseLeave={(e) => { if (!isChecked) e.currentTarget.style.background = 'transparent'; }}
                     >
-                      <td data-label="Tracking No." style={{ padding: '10px 12px', fontWeight: '700', color: '#001f9c', fontSize: '11.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {isSelectingDocs && (
+                        <td className="selection-checkbox-cell" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            className="selection-checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleDocSelection(rowKey)}
+                            aria-label={`Select ${r.controlNo || r.id}`}
+                          />
+                        </td>
+                      )}
+                      <td data-label="Tracking No." style={{ padding: '12px 14px', fontWeight: '700', color: '#001f9c', fontSize: '12px', whiteSpace: 'nowrap' }}>
                         {r.controlNo || r.id || 'PENDING'}
                       </td>
-                      <td data-label="Request Title & Location" style={{ padding: '10px 12px' }}>
-                        <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <td data-label="Request Title & Location" style={{ padding: '12px 14px', maxWidth: '280px' }}>
+                        <div
+                          title={r.title || 'Job Request'}
+                          style={{ fontWeight: '700', color: '#0f172a', fontSize: '12.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
                           {r.title || 'Job Request'}
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div
+                          title={r.location || '—'}
+                          style={{ fontSize: '11.5px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}
+                        >
                           {r.location || '—'}
                         </div>
                       </td>
-                      <td data-label="Category" style={{ padding: '10px 12px' }}>
+                      <td data-label="Category" style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                         <CategoryPill category={r.category} />
                       </td>
-                      <td data-label="Requester" style={{ padding: '10px 12px' }}>
-                        <div style={{ fontWeight: '700', color: '#1e293b', fontSize: '12px' }}>{r.requestedBy}</div>
-                        <div style={{ fontSize: '11px', color: '#64748b' }}>{r.department}</div>
+                      <td data-label="Requester" style={{ padding: '12px 14px', maxWidth: '170px' }}>
+                        <div style={{ fontWeight: '700', color: '#1e293b', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {r.requestedBy}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                          {r.department}
+                        </div>
                       </td>
-                      <td data-label="Status" style={{ padding: '10px 12px' }}>
+                      <td data-label="Status" style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                         <span style={{
                           display: 'inline-flex', alignItems: 'center', gap: '4px',
-                          padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: '700',
+                          padding: '4px 9px', borderRadius: '6px', fontSize: '11px', fontWeight: '700',
                           background: r.status === 'Approved' ? '#ecfdf5' : r.status === 'Completed' ? '#f0fdf4' : '#fffbeb',
                           color: r.status === 'Approved' ? '#047857' : r.status === 'Completed' ? '#15803d' : '#b45309'
                         }}>
@@ -460,43 +520,49 @@ export const OfficialDocuments = () => {
                           {r.status}
                         </span>
                       </td>
-                      <td className="stacked-actions" data-label="Actions" style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '10px 12px' }}>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={(e) => { e.stopPropagation(); openPreview(r); }}
-                          title="View and print official form QF-PDAS-DC-01"
-                          style={{ background: '#001f9c', border: 'none', marginRight: '4px' }}
-                        >
-                          <Eye size={13} /> View
-                        </button>
-                        {canArchiveDocuments && (
+                      <td className="stacked-actions" data-label="Actions" style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '12px 14px' }}>
+                        <div className="table-actions">
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={(e) => { e.stopPropagation(); archiveDoc(r); }}
-                            title="Move this document and its request record to the archive"
-                            style={{ background: '#6b7280', border: 'none' }}
+                            className="btn btn-primary btn-sm"
+                            onClick={(e) => { e.stopPropagation(); openPreview(r); }}
+                            title="View and print official form QF-PDAS-DC-01"
                           >
-                            <Archive size={13} /> Archive
+                            <Eye size={13} /> View
                           </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
+          {filteredRequisitions.length > 0 && (
+            <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+              <Pagination
+                page={Math.min(page, Math.max(1, Math.ceil(filteredRequisitions.length / pageSize)))}
+                totalPages={Math.max(1, Math.ceil(filteredRequisitions.length / pageSize))}
+                onPageChange={setPage}
+                pageSize={pageSize}
+                onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+                total={filteredRequisitions.length}
+                itemLabel="documents"
+              />
+            </div>
+          )}
+          </>
         )}
 
         {/* Tab 2: Client Satisfaction Measurement Table — Admin only */}
         {isAdmin && activeDocType === 'csm-feedback' && (
+          <>
           <div className="table-responsive">
             <table className="data-table data-table-stacked" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
               <thead>
                 <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid #e2e8f0' }}>
-                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>TRACKING / REF</th>
+                  <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>DOC. CODE / REF</th>
                   <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>SERVICE AVAILED</th>
                   <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>EVALUATED BY</th>
                   <th scope="col" style={{ padding: '12px 16px', fontWeight: '700', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase' }}>DATE SUBMITTED</th>
@@ -512,7 +578,9 @@ export const OfficialDocuments = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredEvaluations.map((ev, idx) => {
+                  filteredEvaluations
+                    .slice((Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))) - 1) * pageSize, Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))) * pageSize)
+                    .map((ev, idx) => {
                     const avgScore = ev.sqd0 !== undefined ? Number(ev.sqd0) : 5;
                     return (
                       <tr
@@ -522,8 +590,13 @@ export const OfficialDocuments = () => {
                         onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--bg-hover)'; }}
                         onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
                       >
-                        <td data-label="Tracking / Ref" style={{ fontWeight: '800', color: '#001f9c' }}>
-                          {ev.controlNo || ev.reqId || 'CSM-REC'}
+                        <td data-label="Doc. Code / Ref">
+                          <div style={{ fontWeight: '800', color: '#001f9c', whiteSpace: 'nowrap' }}>
+                            {ev.docCode || 'QF-HRM-15'}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>
+                            Ref: {ev.controlNo || ev.reqId || 'CSM-REC'}
+                          </div>
                         </td>
                         <td data-label="Service Availed">
                           <div style={{ fontWeight: '700', color: '#0f172a', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -556,7 +629,6 @@ export const OfficialDocuments = () => {
                             className="btn btn-primary btn-sm"
                             onClick={(e) => { e.stopPropagation(); openCsmPreview(ev); }}
                             title="View and print official form QF-HRM-15"
-                            style={{ background: '#001f9c', border: 'none' }}
                           >
                             <Eye size={13} /> View Form
                           </button>
@@ -568,6 +640,20 @@ export const OfficialDocuments = () => {
               </tbody>
             </table>
           </div>
+          {filteredEvaluations.length > 0 && (
+            <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+              <Pagination
+                page={Math.min(page, Math.max(1, Math.ceil(filteredEvaluations.length / pageSize)))}
+                totalPages={Math.max(1, Math.ceil(filteredEvaluations.length / pageSize))}
+                onPageChange={setPage}
+                pageSize={pageSize}
+                onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+                total={filteredEvaluations.length}
+                itemLabel="evaluations"
+              />
+            </div>
+          )}
+        </>
         )}
       </div>
 
@@ -585,9 +671,10 @@ export const OfficialDocuments = () => {
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsPreviewOpen(false)}>Close</button>
               {canPrint && (
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}>
-                  <Printer size={15} /> Print / Save PDF
-                </button>
+                <PrintActionControls
+                  title={`QF-PDAS-DC-01 — ${selectedDocReq?.controlNo || selectedDocReq?.id || 'Job Request'}`}
+                  filename={`QF-PDAS-DC-01_${selectedDocReq?.controlNo || selectedDocReq?.id || 'JobRequest'}.pdf`}
+                />
               )}
             </div>
           </div>
@@ -610,18 +697,22 @@ export const OfficialDocuments = () => {
       <Modal
         isOpen={isCsmPreviewOpen}
         onClose={() => setIsCsmPreviewOpen(false)}
-        title="Official Document (QF-HRM-15) — Client Satisfaction Measurement"
+        title={`Official Document (${selectedCsmRecord?.eval?.docCode || 'CSM'}) — Client Satisfaction Measurement`}
         maxWidth="840px"
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontSize: '12px', color: '#64748b' }}>
-              Tracking: <strong>{selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo || '—'}</strong>
+              Doc. Code: <strong>{selectedCsmRecord?.eval?.docCode || 'Auto-generated'}</strong>
+              {(selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo) && (
+                <> • Ref: <strong>{selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo}</strong></>
+              )}
             </span>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsCsmPreviewOpen(false)}>Close</button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}>
-                <Printer size={15} /> Print / Save PDF
-              </button>
+              <PrintActionControls
+                title={`${selectedCsmRecord?.eval?.docCode || 'CSM'} — Client Satisfaction Measurement`}
+                filename={`${selectedCsmRecord?.eval?.docCode || `CSM_${selectedCsmRecord?.req?.controlNo || selectedCsmRecord?.eval?.controlNo || 'FORM'}`}.pdf`}
+              />
             </div>
           </div>
         }
@@ -653,10 +744,11 @@ export const OfficialDocuments = () => {
         maxWidth="840px"
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Live Word Canvas Launch Card */}
+          {/* Form Template Editor Launch Card */}
           <div style={{
-            background: 'linear-gradient(135deg, #eff6ff 0%, #f0fdf4 100%)',
-            border: '1.5px solid #93c5fd',
+            background: 'var(--bg-sunken)',
+            border: '1px solid var(--border-subtle)',
+            borderLeft: '4px solid #071746',
             borderRadius: '10px',
             padding: '12px 16px',
             display: 'flex',
@@ -666,11 +758,11 @@ export const OfficialDocuments = () => {
             gap: '12px'
           }}>
             <div>
-              <div style={{ fontSize: '13.5px', fontWeight: '800', color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Sparkles size={16} color="#2563eb" /> Live Microsoft Word-Style Canvas Editor
+              <div style={{ fontSize: '13.5px', fontWeight: '800', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <FileText size={16} color="#071746" /> Document Template Editor
               </div>
               <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>
-                Drag the ISAT U logo, click on any words to edit live, adjust font sizes, and view real-time document re-flow!
+                Adjust logo placement, edit template labels, and preview document layout changes in real time.
               </div>
             </div>
             <button
@@ -693,7 +785,7 @@ export const OfficialDocuments = () => {
                 cursor: 'pointer'
               }}
             >
-              <Move size={14} /> Open Live Word Canvas
+              <Move size={14} /> Open Template Editor
             </button>
           </div>
 
@@ -723,29 +815,6 @@ export const OfficialDocuments = () => {
               </div>
               <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>
                 Document Code: QF-PDAS-DC-01
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectedFormToManage('csm')}
-              style={{
-                padding: '12px 16px',
-                borderRadius: '8px',
-                border: selectedFormToManage === 'csm' ? '2px solid #001f9c' : '1px solid #cbd5e1',
-                background: selectedFormToManage === 'csm' ? '#eff6ff' : '#ffffff',
-                color: selectedFormToManage === 'csm' ? '#001f9c' : '#334155',
-                fontWeight: '700',
-                fontSize: '13px',
-                cursor: 'pointer',
-                textAlign: 'left'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Star size={16} color="#d97706" /> Feedback / CSM Form
-              </div>
-              <div style={{ fontSize: '11px', opacity: 0.8, marginTop: '2px' }}>
-                Document Code: QF-HRM-15
               </div>
             </button>
           </div>
@@ -855,7 +924,7 @@ export const OfficialDocuments = () => {
                   />
                 </div>
                 <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Campus Approver Signatory Title</label>
+                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Campus Administrator Signatory Title</label>
                   <input
                     type="text"
                     className="form-input"
@@ -901,12 +970,14 @@ export const OfficialDocuments = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '12px' }}>
                 <div>
-                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Document Code</label>
+                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Document Code (Auto-generated per Program / Office)</label>
                   <input
                     type="text"
                     className="form-input"
-                    value={csmFormDraft.documentCode || ''}
-                    onChange={e => setCsmFormDraft({ ...csmFormDraft, documentCode: e.target.value })}
+                    value="QF-<PROGRAM>-01 (e.g., QF-BSIT-01, QF-HRM-01)"
+                    readOnly
+                    style={{ background: 'var(--bg-sunken)', color: 'var(--text-muted)', cursor: 'not-allowed' }}
+                    title="Auto-generated sequentially per requester program/office when a CSM evaluation is submitted"
                   />
                 </div>
                 <div>
@@ -1030,20 +1101,54 @@ export const OfficialDocuments = () => {
       </Modal>
 
       <ConfirmDialog
-        isOpen={Boolean(archiveTarget)}
-        onClose={() => setArchiveTarget(null)}
+        isOpen={isBulkArchiveOpen}
+        onClose={() => !isBulkArchiving && setIsBulkArchiveOpen(false)}
         onConfirm={async () => {
-          if (archiveTarget) {
-            await archiveRequisition(archiveTarget.id_raw ?? archiveTarget.id);
+          if (selectedDocIds.length === 0) return;
+          setIsBulkArchiving(true);
+          let archivedCount = 0;
+          try {
+            const idsToArchive = [...selectedDocIds];
+            for (const id of idsToArchive) {
+              const ok = await archiveRequisition(id, { skipUndo: true, silent: true });
+              if (ok) archivedCount += 1;
+            }
+            if (archivedCount > 0) {
+              toast?.(
+                archivedCount === 1
+                  ? '1 document moved to archive.'
+                  : `${archivedCount} documents moved to archive.`,
+                'success'
+              );
+            }
+          } finally {
+            setIsBulkArchiving(false);
+            setIsBulkArchiveOpen(false);
+            exitDocSelection();
           }
-          setArchiveTarget(null);
         }}
-        title="Archive Official Document?"
-        message={archiveTarget
-          ? `Move ${archiveTarget.controlNo || archiveTarget.id} (${archiveTarget.title}) to the archive? It will be removed from the live registry but kept in the Archive Center with the underlying request record.`
-          : ''}
-        confirmText="Archive Document"
+        title={`Archive ${selectedDocIds.length === 1 ? 'Selected Document' : `${selectedDocIds.length} Selected Documents`}?`}
+        message={`Move ${selectedDocIds.length === 1 ? 'this selected document and its request record' : `these ${selectedDocIds.length} selected documents and their request records`} to the Archive Center?`}
+        confirmText={isBulkArchiving ? 'Archiving…' : `Archive (${selectedDocIds.length})`}
         isDanger={false}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(resetTemplateTarget)}
+        onClose={() => setResetTemplateTarget(null)}
+        onConfirm={confirmResetTemplate}
+        title={
+          resetTemplateTarget === 'job'
+            ? 'Reset Job Request Template?'
+            : 'Reset Client Satisfaction Template?'
+        }
+        message={
+          resetTemplateTarget === 'job'
+            ? 'Reset the Job Request Form (QF-PDAS-DC-01) template back to institutional defaults?'
+            : 'Reset the Client Satisfaction Measurement (QF-HRM-15) template back to official standards?'
+        }
+        confirmText="Reset Template"
+        isDanger
       />
 
       {/* Edit Form Overlay */}

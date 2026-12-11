@@ -1,10 +1,17 @@
 import { Router } from 'express';
 import pool from '../config/db.js';
-import { verifyToken, requireRole } from '../middleware/auth.js';
+import { verifyToken } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
+import { notifyUser, notifyUsers } from '../utils/notificationService.js';
 
 const router = Router();
 const contactLimiter = rateLimit({ windowMs: 60 * 1000, max: 10 });
+
+const isAdminOrSuperAdmin = (user) =>
+  user?.role === 'admin' || user?.role === 'superadmin';
+
+const formatSenderName = (user) =>
+  [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.email || 'A user';
 
 // POST /api/messages/contact - public intake from landing page Contact Us form
 router.post('/contact', contactLimiter, async (req, res) => {
@@ -36,53 +43,51 @@ router.post('/contact', contactLimiter, async (req, res) => {
 
     // Find system administrator accounts
     const [admins] = await pool.query(
-      `SELECT id, first_name, last_name, email FROM users WHERE role = 'admin' ORDER BY id ASC`
+      `SELECT id, first_name, last_name, email FROM users WHERE role IN ('admin', 'superadmin') AND status = 'active' ORDER BY id ASC`
     );
 
     const targetAdminId = admins.length > 0 ? admins[0].id : null;
 
     // Store in messages table with NULL sender_id and contact details
     const [result] = await pool.query(
-      `INSERT INTO messages (sender_id, recipient_id, contact_name, contact_email, subject, body, is_read)
-       VALUES (NULL, ?, ?, ?, ?, ?, FALSE)`,
+      `INSERT INTO messages (sender_id, recipient_id, contact_name, contact_email, control_no, subject, body, is_read, last_sender_id)
+       VALUES (NULL, ?, ?, ?, 'PUBLIC-CONTACT', ?, ?, FALSE, NULL)`,
       [targetAdminId, cleanName, cleanEmail, cleanSubject, cleanMessage]
     );
 
-    // Notify all system administrators
+    // Notify all system administrators (in-app + Gmail)
     const preview = cleanMessage.length > 100 ? `${cleanMessage.slice(0, 97)}...` : cleanMessage;
-    for (const admin of admins) {
-      await pool.query(
-        `INSERT INTO notifications (user_id, title, message, link, is_read)
-         VALUES (?, ?, ?, ?, FALSE)`,
-        [
-          admin.id,
-          `New Contact Inquiry from ${cleanName}`,
-          `Visitor ${cleanName} (${cleanEmail}) wrote: "${preview}"`,
-          '/communication-box'
-        ]
+    if (admins.length > 0) {
+      await notifyUsers(
+        pool,
+        admins.map((a) => a.id),
+        `New Contact Inquiry from ${cleanName}`,
+        `Visitor ${cleanName} (${cleanEmail}) wrote: "${preview}"`,
+        '/communication-box'
       );
     }
 
     res.status(201).json({
       success: true,
-      message: 'Message delivered to the System Administrator.',
+      message: 'Message delivered to the PDAS Director.',
       id: result.insertId
     });
   } catch (err) {
     console.error('POST /messages/contact error:', err);
-    res.status(500).json({ message: 'Failed to deliver message to System Administrator.' });
+    res.status(500).json({ message: 'Failed to deliver message to PDAS Director.' });
   }
 });
 
 router.use(verifyToken);
 
+// GET /api/messages/participants - active users eligible for direct messaging
 router.get('/participants', async (req, res) => {
   try {
     const [rows] = await pool.query(
       `SELECT id, first_name, last_name, email, role, department, status
        FROM users
        WHERE status = 'active'
-         AND role IN ('admin', 'campus_admin', 'supervisor', 'faculty', 'staff', 'maintenance', 'technician')
+         AND role IN ('superadmin', 'admin', 'campus_admin', 'supervisor', 'faculty', 'staff', 'maintenance', 'technician')
        ORDER BY first_name ASC, last_name ASC`
     );
     res.json(rows);
@@ -92,20 +97,23 @@ router.get('/participants', async (req, res) => {
   }
 });
 
-// GET /api/messages - inbox + sent, for the logged-in user
+// GET /api/messages - inbox + sent, ordered by latest activity, for the logged-in user
 router.get('/', async (req, res) => {
   try {
-    const isAdmin = req.user.role === 'admin' || req.user.role === 'superadmin';
+    const isAdmin = isAdminOrSuperAdmin(req.user);
     const [rows] = await pool.query(
       `SELECT m.*,
               COALESCE(CONCAT(s.first_name, ' ', s.last_name), m.contact_name, 'Visitor') AS sender_name,
               COALESCE(s.email, m.contact_email) AS sender_email,
-              CONCAT(r.first_name, ' ', r.last_name) AS recipient_name
+              CONCAT(r.first_name, ' ', r.last_name) AS recipient_name,
+              r.email AS recipient_email,
+              r.role AS recipient_role,
+              s.role AS sender_role
        FROM messages m
        LEFT JOIN users s ON s.id = m.sender_id
        LEFT JOIN users r ON r.id = m.recipient_id
        WHERE m.sender_id = ? OR m.recipient_id = ? OR (? = TRUE AND m.sender_id IS NULL)
-       ORDER BY m.created_at DESC
+       ORDER BY COALESCE(m.updated_at, m.created_at) DESC, m.id DESC
        LIMIT 200`,
       [req.user.id, req.user.id, isAdmin]
     );
@@ -113,11 +121,11 @@ router.get('/', async (req, res) => {
     if (rows.length > 0) {
       const msgIds = rows.map(r => r.id);
       const [replies] = await pool.query(
-        `SELECT mr.*, CONCAT(u.first_name, ' ', u.last_name) AS sender_name
+        `SELECT mr.*, CONCAT(u.first_name, ' ', u.last_name) AS sender_name, u.role AS sender_role
          FROM message_replies mr
          LEFT JOIN users u ON u.id = mr.sender_id
          WHERE mr.message_id IN (?)
-         ORDER BY mr.created_at ASC`,
+         ORDER BY mr.created_at ASC, mr.id ASC`,
         [msgIds]
       );
       const replyMap = {};
@@ -127,6 +135,8 @@ router.get('/', async (req, res) => {
       }
       for (const row of rows) {
         row.replies = replyMap[row.id] || [];
+        const effectiveLastSender = row.last_sender_id ?? row.sender_id;
+        row.is_unread_for_me = !row.is_read && Number(effectiveLastSender) !== Number(req.user.id);
       }
     }
 
@@ -137,15 +147,16 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET /api/messages/:id - a thread (message + replies)
+// GET /api/messages/:id - a single thread (message + replies)
 router.get('/:id', async (req, res) => {
   try {
-    const isAdmin = req.user.role === 'admin';
+    const isAdmin = isAdminOrSuperAdmin(req.user);
     const [msgRows] = await pool.query(
       `SELECT m.*,
               COALESCE(CONCAT(s.first_name, ' ', s.last_name), m.contact_name, 'Visitor') AS sender_name,
               COALESCE(s.email, m.contact_email) AS sender_email,
-              CONCAT(r.first_name, ' ', r.last_name) AS recipient_name
+              CONCAT(r.first_name, ' ', r.last_name) AS recipient_name,
+              r.email AS recipient_email
        FROM messages m
        LEFT JOIN users s ON s.id = m.sender_id
        LEFT JOIN users r ON r.id = m.recipient_id
@@ -155,48 +166,60 @@ router.get('/:id', async (req, res) => {
     if (msgRows.length === 0) {
       return res.status(404).json({ message: 'Message not found.' });
     }
-    // Participant guard: sender, recipient, or admin viewing public inquiry
+    const msg = msgRows[0];
     const isParticipant =
-      msgRows[0].sender_id === req.user.id ||
-      msgRows[0].recipient_id === req.user.id ||
-      (isAdmin && msgRows[0].sender_id === null);
+      Number(msg.sender_id) === Number(req.user.id) ||
+      Number(msg.recipient_id) === Number(req.user.id) ||
+      (isAdmin && msg.sender_id === null);
 
     if (!isParticipant) {
       return res.status(403).json({ message: 'You do not have permission to view this message.' });
     }
 
     const [replies] = await pool.query(
-      `SELECT mr.*, CONCAT(u.first_name, ' ', u.last_name) AS sender_name
+      `SELECT mr.*, CONCAT(u.first_name, ' ', u.last_name) AS sender_name, u.role AS sender_role
        FROM message_replies mr
        LEFT JOIN users u ON u.id = mr.sender_id
-       WHERE mr.message_id = ? ORDER BY mr.created_at ASC`,
+       WHERE mr.message_id = ? ORDER BY mr.created_at ASC, mr.id ASC`,
       [req.params.id]
     );
 
-    if ((msgRows[0].recipient_id === req.user.id || (isAdmin && msgRows[0].sender_id === null)) && !msgRows[0].is_read) {
+    const effectiveLastSender = msg.last_sender_id ?? msg.sender_id;
+    if (!msg.is_read && Number(effectiveLastSender) !== Number(req.user.id)) {
       await pool.query('UPDATE messages SET is_read = TRUE WHERE id = ?', [req.params.id]);
-      msgRows[0].is_read = 1;
+      msg.is_read = 1;
     }
+    msg.is_unread_for_me = false;
 
-    res.json({ ...msgRows[0], replies });
+    res.json({ ...msg, replies });
   } catch (err) {
     console.error('GET /messages/:id error:', err);
     res.status(500).json({ message: 'Failed to fetch message.' });
   }
 });
 
-// PUT /api/messages/:id/read - mark message as read
+// PUT /api/messages/:id/read - mark thread as read for any participant
 router.put('/:id/read', async (req, res) => {
   try {
-    const isAdmin = req.user.role === 'admin';
-    const [rows] = await pool.query('SELECT sender_id, recipient_id FROM messages WHERE id = ?', [req.params.id]);
+    const isAdmin = isAdminOrSuperAdmin(req.user);
+    const [rows] = await pool.query('SELECT sender_id, recipient_id, last_sender_id FROM messages WHERE id = ?', [req.params.id]);
     if (rows.length === 0) {
       return res.status(404).json({ message: 'Message not found.' });
     }
-    if (rows[0].recipient_id !== req.user.id && !(isAdmin && rows[0].sender_id === null)) {
+    const row = rows[0];
+    const isParticipant =
+      Number(row.sender_id) === Number(req.user.id) ||
+      Number(row.recipient_id) === Number(req.user.id) ||
+      (isAdmin && row.sender_id === null);
+
+    if (!isParticipant) {
       return res.status(403).json({ message: 'You do not have permission to update this message.' });
     }
-    await pool.query('UPDATE messages SET is_read = TRUE WHERE id = ?', [req.params.id]);
+
+    const effectiveLastSender = row.last_sender_id ?? row.sender_id;
+    if (Number(effectiveLastSender) !== Number(req.user.id)) {
+      await pool.query('UPDATE messages SET is_read = TRUE WHERE id = ?', [req.params.id]);
+    }
     res.json({ message: 'Message marked as read.' });
   } catch (err) {
     console.error('PUT /messages/:id/read error:', err);
@@ -204,96 +227,243 @@ router.put('/:id/read', async (req, res) => {
   }
 });
 
-// POST /api/messages - start a new thread
+// POST /api/messages - start a new direct message thread
 router.post('/', async (req, res) => {
   try {
-    const { recipientId, subject, body } = req.body;
-    if (!subject || !body) {
-      return res.status(400).json({ message: 'subject and body are required.' });
+    const { recipientId, subject, body, controlNo } = req.body;
+    const cleanSubject = String(subject || '').trim();
+    const cleanBody = String(body || '').trim();
+    const cleanControlNo = controlNo ? String(controlNo).trim().slice(0, 60) : null;
+
+    if (!cleanSubject || !cleanBody) {
+      return res.status(400).json({ message: 'Subject and message body are required.' });
     }
-    if (String(subject).length > 200 || String(body).length > 5000) {
-      return res.status(400).json({ message: 'subject must be 200 characters or fewer and body 5000 or fewer.' });
+    if (cleanSubject.length > 200 || cleanBody.length > 5000) {
+      return res.status(400).json({ message: 'Subject must be 200 characters or fewer and body 5000 or fewer.' });
     }
+
+    const numericRecipientId = Number(recipientId);
+    if (!Number.isInteger(numericRecipientId) || numericRecipientId <= 0) {
+      return res.status(400).json({ message: 'Please select a valid recipient.' });
+    }
+    if (numericRecipientId === Number(req.user.id)) {
+      return res.status(400).json({ message: 'You cannot send a direct message to yourself.' });
+    }
+
+    const [recipRows] = await pool.query(
+      "SELECT id, first_name, last_name, email, role FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+      [numericRecipientId]
+    );
+    if (recipRows.length === 0) {
+      return res.status(404).json({ message: 'Selected recipient was not found or is inactive.' });
+    }
+    const recip = recipRows[0];
+
     const [result] = await pool.query(
-      'INSERT INTO messages (sender_id, recipient_id, subject, body) VALUES (?, ?, ?, ?)',
-      [req.user.id, recipientId || null, subject, body]
+      `INSERT INTO messages (sender_id, recipient_id, control_no, subject, body, is_read, last_sender_id)
+       VALUES (?, ?, ?, ?, ?, FALSE, ?)`,
+      [req.user.id, numericRecipientId, cleanControlNo, cleanSubject, cleanBody, req.user.id]
     );
 
-    if (recipientId) {
-      try {
-        const senderName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ') || req.user.email || 'A user';
-        await pool.query(
-          'INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)',
-          [
-            recipientId,
-            `New Message: ${subject.slice(0, 50)}`,
-            `${senderName}: ${body.slice(0, 100)}`,
-            '/messages'
-          ]
-        );
-      } catch (notifErr) {
-        console.warn('Failed to create message notification:', notifErr.message);
-      }
+    try {
+      const senderName = formatSenderName(req.user);
+      await notifyUser(
+        pool,
+        numericRecipientId,
+        `New Message: ${cleanSubject.slice(0, 50)}`,
+        `${senderName}: ${cleanBody.slice(0, 100)}`,
+        '/messages',
+        { ctaLabel: 'Open Messages' }
+      );
+    } catch (notifErr) {
+      console.warn('Failed to create message notification:', notifErr.message);
     }
 
-    res.status(201).json({ message: 'Message sent.', id: result.insertId });
+    res.status(201).json({
+      message: 'Message sent.',
+      id: result.insertId,
+      sender_id: req.user.id,
+      recipient_id: numericRecipientId,
+      recipient_name: `${recip.first_name || ''} ${recip.last_name || ''}`.trim() || recip.email,
+      control_no: cleanControlNo,
+      subject: cleanSubject,
+      body: cleanBody,
+      created_at: new Date().toISOString()
+    });
   } catch (err) {
     console.error('POST /messages error:', err);
     res.status(500).json({ message: 'Failed to send message.' });
   }
 });
 
-// POST /api/messages/:id/replies
+// PUT /api/messages/:id - edit the root message (sender only)
+router.put('/:id', async (req, res) => {
+  try {
+    const cleanBody = String(req.body?.body || '').trim();
+    if (!cleanBody) {
+      return res.status(400).json({ message: 'Message body is required.' });
+    }
+    if (cleanBody.length > 5000) {
+      return res.status(400).json({ message: 'Message must be 5000 characters or fewer.' });
+    }
+    const [rows] = await pool.query('SELECT sender_id FROM messages WHERE id = ?', [req.params.id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Message not found.' });
+    }
+    if (Number(rows[0].sender_id) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'You can only edit your own messages.' });
+    }
+    await pool.query(
+      'UPDATE messages SET body = ?, edited_at = NOW(), updated_at = NOW() WHERE id = ?',
+      [cleanBody, req.params.id]
+    );
+    res.json({ message: 'Message updated.', body: cleanBody, edited_at: new Date().toISOString() });
+  } catch (err) {
+    console.error('PUT /messages/:id error:', err);
+    res.status(500).json({ message: 'Failed to update message.' });
+  }
+});
+
+// DELETE /api/messages/:id - delete a conversation thread (sender, or admin/superadmin for public inquiry)
+router.delete('/:id', async (req, res) => {
+  try {
+    const isAdmin = isAdminOrSuperAdmin(req.user);
+    const [rows] = await pool.query('SELECT sender_id FROM messages WHERE id = ?', [req.params.id]);
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Message not found.' });
+    }
+    const canDelete =
+      Number(rows[0].sender_id) === Number(req.user.id) ||
+      (isAdmin && rows[0].sender_id === null);
+    if (!canDelete) {
+      return res.status(403).json({ message: 'You can only delete conversations you started.' });
+    }
+    await pool.query('DELETE FROM messages WHERE id = ?', [req.params.id]);
+    res.json({ message: 'Conversation deleted.' });
+  } catch (err) {
+    console.error('DELETE /messages/:id error:', err);
+    res.status(500).json({ message: 'Failed to delete conversation.' });
+  }
+});
+
+// POST /api/messages/:id/replies - send a reply and mark thread unread for the other participant
 router.post('/:id/replies', async (req, res) => {
   try {
-    const { body } = req.body;
-    if (!body) {
-      return res.status(400).json({ message: 'body is required.' });
+    const cleanBody = String(req.body?.body || '').trim();
+    if (!cleanBody) {
+      return res.status(400).json({ message: 'Reply body is required.' });
     }
-    if (String(body).length > 5000) {
+    if (cleanBody.length > 5000) {
       return res.status(400).json({ message: 'Reply must be 5000 characters or fewer.' });
     }
-    // Participant guard: sender, recipient, or admin replying to public message
     const [parent] = await pool.query('SELECT sender_id, recipient_id, subject FROM messages WHERE id = ?', [req.params.id]);
     if (parent.length === 0) {
       return res.status(404).json({ message: 'Message not found.' });
     }
-    const isAdmin = req.user.role === 'admin';
+    const isAdmin = isAdminOrSuperAdmin(req.user);
     const isParticipant =
-      parent[0].sender_id === req.user.id ||
-      parent[0].recipient_id === req.user.id ||
+      Number(parent[0].sender_id) === Number(req.user.id) ||
+      Number(parent[0].recipient_id) === Number(req.user.id) ||
       (isAdmin && parent[0].sender_id === null);
 
     if (!isParticipant) {
       return res.status(403).json({ message: 'You do not have permission to reply to this message.' });
     }
+
     const [result] = await pool.query(
       'INSERT INTO message_replies (message_id, sender_id, body) VALUES (?, ?, ?)',
-      [req.params.id, req.user.id, body]
+      [req.params.id, req.user.id, cleanBody]
     );
 
-    const notifyUserId = parent[0].sender_id === req.user.id ? parent[0].recipient_id : parent[0].sender_id;
+    // Mark parent thread unread for the other participant and bump activity timestamp
+    await pool.query(
+      'UPDATE messages SET is_read = FALSE, last_sender_id = ?, updated_at = NOW() WHERE id = ?',
+      [req.user.id, req.params.id]
+    );
+
+    const notifyUserId = Number(parent[0].sender_id) === Number(req.user.id)
+      ? parent[0].recipient_id
+      : parent[0].sender_id;
+    const senderName = formatSenderName(req.user);
+
     if (notifyUserId) {
       try {
-        const senderName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ') || req.user.email || 'A user';
-        await pool.query(
-          'INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)',
-          [
-            notifyUserId,
-            `Reply: ${String(parent[0].subject || 'Direct Message').slice(0, 45)}`,
-            `${senderName}: ${body.slice(0, 100)}`,
-            '/messages'
-          ]
+        await notifyUser(
+          pool,
+          notifyUserId,
+          `Reply: ${String(parent[0].subject || 'Direct Message').slice(0, 45)}`,
+          `${senderName}: ${cleanBody.slice(0, 100)}`,
+          '/messages',
+          { ctaLabel: 'View Reply' }
         );
       } catch (notifErr) {
         console.warn('Failed to create reply notification:', notifErr.message);
       }
     }
 
-    res.status(201).json({ message: 'Reply sent.', id: result.insertId });
+    res.status(201).json({
+      message: 'Reply sent.',
+      id: result.insertId,
+      sender_id: req.user.id,
+      sender_name: senderName,
+      body: cleanBody,
+      created_at: new Date().toISOString()
+    });
   } catch (err) {
     console.error('POST /messages/:id/replies error:', err);
     res.status(500).json({ message: 'Failed to send reply.' });
+  }
+});
+
+// PUT /api/messages/:id/replies/:replyId - edit a reply (sender only)
+router.put('/:id/replies/:replyId', async (req, res) => {
+  try {
+    const cleanBody = String(req.body?.body || '').trim();
+    if (!cleanBody) {
+      return res.status(400).json({ message: 'Reply body is required.' });
+    }
+    if (cleanBody.length > 5000) {
+      return res.status(400).json({ message: 'Reply must be 5000 characters or fewer.' });
+    }
+    const [rows] = await pool.query(
+      'SELECT sender_id FROM message_replies WHERE id = ? AND message_id = ?',
+      [req.params.replyId, req.params.id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Reply not found.' });
+    }
+    if (Number(rows[0].sender_id) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'You can only edit your own replies.' });
+    }
+    await pool.query(
+      'UPDATE message_replies SET body = ?, edited_at = NOW() WHERE id = ?',
+      [cleanBody, req.params.replyId]
+    );
+    res.json({ message: 'Reply updated.', body: cleanBody, edited_at: new Date().toISOString() });
+  } catch (err) {
+    console.error('PUT /messages/:id/replies/:replyId error:', err);
+    res.status(500).json({ message: 'Failed to update reply.' });
+  }
+});
+
+// DELETE /api/messages/:id/replies/:replyId - delete a reply (sender only)
+router.delete('/:id/replies/:replyId', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT sender_id FROM message_replies WHERE id = ? AND message_id = ?',
+      [req.params.replyId, req.params.id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Reply not found.' });
+    }
+    if (Number(rows[0].sender_id) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'You can only delete your own replies.' });
+    }
+    await pool.query('DELETE FROM message_replies WHERE id = ?', [req.params.replyId]);
+    res.json({ message: 'Reply deleted.' });
+  } catch (err) {
+    console.error('DELETE /messages/:id/replies/:replyId error:', err);
+    res.status(500).json({ message: 'Failed to delete reply.' });
   }
 });
 

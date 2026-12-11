@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Check,
+  CheckCircle2,
+  XCircle,
   AlertTriangle,
   Eye,
   Phone,
@@ -16,7 +18,7 @@ import { CategoryPill, UrgencyBadge } from '../common/StatusBadge';
 import { PDASJobRequestFormDocument } from '../common/PDASJobRequestFormDocument';
 import { TechnicalAssessmentReportSheet } from '../common/TechnicalAssessmentReportSheet';
 import { PrintPortal } from '../common/PrintPortal';
-import { printDocument } from '../../utils/print';
+import { PrintActionControls } from '../common/PrintActionControls';
 
 /* ==========================================================================
    Every dialog the work queue can open, in one place:
@@ -56,10 +58,56 @@ export const WorkOrderDialogs = ({
   onFlagTypeChange,
   flagForm,
   onFlagFormChange,
-  onSubmitFlag
+  onSubmitFlag,
+
+  // on-site request verification
+  onVerifyRequest
 }) => {
+  const [verifyStep, setVerifyStep] = useState('ask'); // 'ask' | 'invalid'
+  const [invalidRemarks, setInvalidRemarks] = useState('');
+  const [invalidError, setInvalidError] = useState('');
+  const [verifyBusy, setVerifyBusy] = useState(false);
+
+  useEffect(() => {
+    setVerifyStep('ask');
+    setInvalidRemarks('');
+    setInvalidError('');
+    setVerifyBusy(false);
+  }, [dialog, task?.id]);
+
   if (!task) return null;
   const isCompleted = task.status === 'Completed';
+  const isFlagged = Boolean(task.replacementFlag?.isFlagged || task.maintenanceFlag?.type);
+  const needsVerificationForComplete = !isCompleted && targetStatus === 'Completed' && task.verificationStatus !== 'verified';
+
+  const handleConfirmValid = async () => {
+    if (!onVerifyRequest || verifyBusy) return;
+    setVerifyBusy(true);
+    try {
+      await onVerifyRequest(task, 'verified', '');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleConfirmInvalid = async () => {
+    if (!onVerifyRequest || verifyBusy) return;
+    if (!invalidRemarks.trim()) {
+      setInvalidError('Please enter your remarks before submitting.');
+      return;
+    }
+    setVerifyBusy(true);
+    try {
+      const ok = await onVerifyRequest(task, 'invalid', invalidRemarks.trim());
+      if (ok) {
+        setVerifyStep('ask');
+        setInvalidRemarks('');
+        setInvalidError('');
+      }
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   return (
     <>
@@ -75,14 +123,39 @@ export const WorkOrderDialogs = ({
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               {isCompleted ? 'Close' : 'Cancel'}
             </button>
-            {!isCompleted && (
-              <button type="button" className="btn btn-primary" onClick={onSaveStatus}>
+            {!isCompleted && !isFlagged && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onSaveStatus}
+                disabled={needsVerificationForComplete}
+                title={needsVerificationForComplete ? "Verify this request in 'View Photo & Verify' before marking it Completed." : undefined}
+                style={needsVerificationForComplete ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+              >
                 <Check size={16} /> Save &amp; Apply Status
               </button>
             )}
           </div>
         }
       >
+        {needsVerificationForComplete && (
+          <div
+            role="alert"
+            style={{
+              background: '#fffbeb',
+              border: '1px solid #fde68a',
+              borderRadius: '8px',
+              padding: '10px 14px',
+              marginBottom: '14px',
+              fontSize: '12.5px',
+              color: '#92400e',
+              lineHeight: 1.5
+            }}
+          >
+            <strong>Verification Required:</strong> Please confirm whether this request is valid in{' '}
+            <strong>View Photo &amp; Verify</strong> before marking it Completed.
+          </div>
+        )}
         {isCompleted && (
           <div
             role="note"
@@ -100,6 +173,24 @@ export const WorkOrderDialogs = ({
           </div>
         )}
 
+        {!isCompleted && isFlagged && (
+          <div
+            role="note"
+            style={{
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
+              borderRadius: '8px',
+              padding: '10px 14px',
+              marginBottom: '14px',
+              fontSize: '12.5px',
+              fontWeight: '600',
+              color: '#991b1b'
+            }}
+          >
+            Status updates are locked while this request is flagged for PDAS Director review.
+          </div>
+        )}
+
         <div
           style={{
             background: 'var(--bg-sunken)',
@@ -114,7 +205,7 @@ export const WorkOrderDialogs = ({
           <div style={{ color: '#64748b', fontSize: '12px', marginTop: '2px' }}>{task.location}</div>
         </div>
 
-        <fieldset disabled={isCompleted} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
+        <fieldset disabled={isCompleted || isFlagged} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
           <div className="form-group">
             <label className="form-label">Set Maintenance Progress Status *</label>
             <div className="work-status-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
@@ -255,7 +346,7 @@ export const WorkOrderDialogs = ({
               value={flagType}
               onChange={(e) => onFlagTypeChange(e.target.value)}
             >
-              <option value="Replacement">For Replacement (Burnt / Irreparable Equipment)</option>
+              <option value="Replacement">Needs Replacement (Cannot Be Repaired)</option>
               <option value="Disposal">For Disposal (Condemned Facility Asset)</option>
               <option value="Cannot Complete">Request Cannot Be Done (Requires External Contractor)</option>
             </select>
@@ -359,12 +450,12 @@ export const WorkOrderDialogs = ({
         </form>
       </Modal>
 
-      {/* ---------- 3. Full ticket detail ---------- */}
+      {/* ---------- 3. View Photo & Verify ---------- */}
       <Modal
         isOpen={dialog === 'detail'}
         onClose={onClose}
         onBack={onClose}
-        title={`Request Details: ${task.controlNo || ''}`}
+        title={`View Photo & Verify: ${task.controlNo || ''}`}
         maxWidth="680px"
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -377,9 +468,9 @@ export const WorkOrderDialogs = ({
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => onClose('flag-report')}
-                  title="View and print PDF Maintenance Technical Assessment & Flag Report"
+                  title="Print Technical Assessment & Flag Report"
                 >
-                  <Printer size={14} /> Print Flag Report (PDF)
+                  <Printer size={14} /> Print
                 </button>
               )}
               <button
@@ -457,7 +548,7 @@ export const WorkOrderDialogs = ({
           </div>
         )}
 
-        {task.photoUrl && (
+        {task.photoUrl ? (
           <div style={{ marginBottom: '16px' }}>
             <div style={{ fontSize: '11.5px', fontWeight: '700', color: '#475569', textTransform: 'uppercase', marginBottom: '6px' }}>
               <Eye size={12} style={{ verticalAlign: '-2px', marginRight: '4px' }} />
@@ -469,7 +560,155 @@ export const WorkOrderDialogs = ({
               style={{ width: '100%', maxHeight: '240px', objectFit: 'cover', borderRadius: '10px', border: '1px solid #cbd5e1' }}
             />
           </div>
+        ) : (
+          <div style={{ marginBottom: '16px', padding: '12px 14px', borderRadius: '8px', background: 'var(--bg-sunken)', border: '1px solid #e2e8f0', fontSize: '12.5px', color: '#64748b' }}>
+            No photo was attached by the requester.
+          </div>
         )}
+
+        {/* Simple Request Verification Box */}
+        {task.verificationStatus === 'verified' ? (
+          <div style={{
+            padding: '12px 14px',
+            borderRadius: '10px',
+            background: '#ecfdf5',
+            border: '1px solid #a7f3d0',
+            color: '#065f46',
+            fontSize: '13px',
+            fontWeight: '600',
+            marginBottom: '16px'
+          }}>
+            ✓ Verified: This request has been confirmed as valid.
+          </div>
+        ) : task.verificationStatus === 'invalid' ? (
+          <div style={{
+            padding: '12px 14px',
+            borderRadius: '10px',
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#991b1b',
+            fontSize: '13px',
+            lineHeight: 1.5,
+            marginBottom: '16px'
+          }}>
+            <strong>Flagged Not Valid (On Hold):</strong> {task.verificationRemarks || 'No remarks recorded.'}
+          </div>
+        ) : !isCompleted && onVerifyRequest ? (
+          <div style={{
+            padding: '14px 16px',
+            borderRadius: '10px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            marginBottom: '16px'
+          }}>
+            {verifyStep === 'ask' ? (
+              <div>
+                <div style={{ marginBottom: '12px' }}>
+                  <strong style={{ fontSize: '14.5px', color: '#1e3a8a', display: 'block' }}>
+                    Is this request valid?
+                  </strong>
+                  {task.status === 'For Verification' && (
+                    <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '4px', lineHeight: 1.45 }}>
+                      Selecting <strong>Yes, Valid</strong> marks this request verified on-site and returns it to PDAS Director for Campus Administrator endorsement.
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{
+                      padding: '9px 14px',
+                      fontSize: '13.5px',
+                      fontWeight: '600',
+                      background: 'var(--bg-card, #ffffff)',
+                      color: '#b91c1c',
+                      border: '1.5px solid #fca5a5',
+                      borderRadius: '8px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      cursor: 'pointer'
+                    }}
+                    disabled={verifyBusy}
+                    onClick={() => setVerifyStep('invalid')}
+                  >
+                    <XCircle size={15} /> No, Not Valid
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{
+                      padding: '9px 14px',
+                      fontSize: '13.5px',
+                      fontWeight: '700',
+                      background: '#001f9c',
+                      color: '#ffffff',
+                      borderRadius: '8px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px'
+                    }}
+                    disabled={verifyBusy}
+                    onClick={handleConfirmValid}
+                  >
+                    <CheckCircle2 size={15} /> {verifyBusy ? 'Saving...' : 'Yes, Valid'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <strong style={{ fontSize: '13.5px', color: '#991b1b', display: 'block', marginBottom: '4px' }}>
+                  Remarks (required)
+                </strong>
+                <div style={{ fontSize: '12px', color: '#475569', marginBottom: '8px' }}>
+                  This request will be placed On Hold and PDAS Director will be notified for review.
+                </div>
+                <textarea
+                  className="form-input"
+                  rows={2}
+                  value={invalidRemarks}
+                  onChange={(e) => {
+                    setInvalidRemarks(e.target.value);
+                    if (invalidError) setInvalidError('');
+                  }}
+                  placeholder="Explain why the request is not valid (e.g., no defect found on-site, duplicate/false report)..."
+                  disabled={verifyBusy}
+                  style={{ width: '100%', resize: 'vertical', marginBottom: '6px', background: '#ffffff' }}
+                />
+                {invalidError && (
+                  <div style={{ color: '#b91c1c', fontSize: '12px', fontWeight: '600', marginBottom: '8px' }}>
+                    {invalidError}
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={verifyBusy}
+                    onClick={() => {
+                      setVerifyStep('ask');
+                      setInvalidError('');
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ background: '#dc2626', fontWeight: '700' }}
+                    disabled={verifyBusy}
+                    onClick={handleConfirmInvalid}
+                  >
+                    {verifyBusy ? 'Submitting...' : 'Submit'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
 
         {task.completionPhotoUrl && (
           <div style={{ marginBottom: '16px' }}>
@@ -518,15 +757,16 @@ export const WorkOrderDialogs = ({
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '12px', color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <FileText size={14} /> Official Printable / Exportable PDF Report (Use "Save as PDF" in your print dialog)
+              <FileText size={14} /> Official Technical Assessment Report
             </span>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
                 Close
               </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}>
-                <Printer size={14} /> Print / Save as PDF
-              </button>
+              <PrintActionControls
+                title={`QF-PDAS-TA-02 — ${task.controlNo || task.id}`}
+                filename={`QF-PDAS-TA-02_${task.controlNo || task.id}.pdf`}
+              />
             </div>
           </div>
         }

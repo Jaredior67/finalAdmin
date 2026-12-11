@@ -9,7 +9,7 @@
 
    Role line-up:
      Administrator    Pipeline by Status · Monthly Volume · Workload by Category
-     Campus Admin     Final Action Record · Awaiting Signature (urgency/category)
+     Campus Administrator     Final Action Record · Awaiting Signature (urgency/category)
      Faculty & Staff  My Status · My Urgency · Filed by Month
      Supervisor       Endorsement Record · Endorsements (urgency/category)
      Maintenance      Work Order Priority · Work Order Status · By Category
@@ -225,12 +225,35 @@ const CardHeading = ({ title, icon, total }) => (
   </header>
 );
 
-const ChartCard = ({ title, icon, total, children }) => (
-  <section style={cardStyle} className="kpi-card-animated">
-    <CardHeading title={title} icon={icon} total={total} />
-    {children}
-  </section>
-);
+const ChartCard = ({ title, icon, total, onCardClick, cardAriaLabel, children }) => {
+  const handleClick = (e) => {
+    if (!onCardClick) return;
+    if (e.target.closest('button, a, select, input')) return;
+    onCardClick();
+  };
+  const handleKeyDown = (e) => {
+    if (!onCardClick) return;
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onCardClick();
+    }
+  };
+  return (
+    <section
+      style={cardStyle}
+      className={onCardClick ? 'kpi-card-animated chart-card-clickable' : 'kpi-card-animated'}
+      role={onCardClick ? 'button' : undefined}
+      tabIndex={onCardClick ? 0 : undefined}
+      aria-label={onCardClick ? (cardAriaLabel || title) : undefined}
+      onClick={onCardClick ? handleClick : undefined}
+      onKeyDown={onCardClick ? handleKeyDown : undefined}
+    >
+      <CardHeading title={title} icon={icon} total={total} />
+      {children}
+    </section>
+  );
+};
 
 const EmptyNote = ({ copy = 'No data for this breakdown yet.' }) => (
   <p style={{ margin: 0, fontSize: '13px', color: '#768499', padding: '6px 0 4px', lineHeight: 1.6 }}>{copy}</p>
@@ -271,7 +294,7 @@ const Donut = ({ segments, total, unit, onClick }) => {
           cursor: onClick ? 'pointer' : 'default',
           transition: 'opacity 0.15s, stroke-width 0.15s'
         }}
-        onClick={onClick ? () => onClick(seg.label) : undefined}
+        onClick={onClick ? (e) => { e.stopPropagation(); onClick(seg.label); } : undefined}
       >
         <title>{`${seg.label}: ${seg.value} of ${total}`}</title>
       </circle>
@@ -293,7 +316,8 @@ const Donut = ({ segments, total, unit, onClick }) => {
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        justifyContent: 'center'
+        justifyContent: 'center',
+        pointerEvents: 'none'
       }}>
         <div style={{ fontSize: '26px', fontWeight: '800', color: '#0f172a', lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>
           {total}
@@ -311,7 +335,7 @@ const Legend = ({ segments, onClick }) => (
     {segments.map((seg) => (
       <div
         key={seg.label}
-        onClick={onClick ? () => onClick(seg.label) : undefined}
+        onClick={onClick ? (e) => { e.stopPropagation(); onClick(seg.label); } : undefined}
         style={{
           display: 'flex', alignItems: 'center', gap: '8px', padding: '4.5px 0', fontSize: '13px',
           cursor: onClick ? 'pointer' : 'default', borderRadius: '6px',
@@ -340,7 +364,7 @@ const Bars = ({ items, onClick }) => (
       <div
         key={item.label}
         style={{ marginBottom: 13, cursor: onClick ? 'pointer' : 'default', borderRadius: '6px', transition: 'background 0.12s', padding: '2px 4px', margin: '0 -4px' }}
-        onClick={onClick ? () => onClick(item.label) : undefined}
+        onClick={onClick ? (e) => { e.stopPropagation(); onClick(item.label); } : undefined}
         onMouseEnter={onClick ? (e) => { e.currentTarget.style.background = 'var(--bg-hover)'; } : undefined}
         onMouseLeave={onClick ? (e) => { e.currentTarget.style.background = 'transparent'; } : undefined}
       >
@@ -417,19 +441,21 @@ export const DonutCard = ({
   unit = 'TOTAL',
   emptyCopy,
   onSegmentClick,
+  onCardClick,
+  cardAriaLabel,
   showLegend = true,
   footer,
   children
 }) => {
   const rows = (list || []).filter(Boolean);
   const total = rows.length;
-  if (total === 0) return <ChartCard title={title} icon={icon}><EmptyNote copy={emptyCopy} /></ChartCard>;
+  if (total === 0) return <ChartCard title={title} icon={icon} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}><EmptyNote copy={emptyCopy} /></ChartCard>;
 
   const segments = withPercent(countBy(rows, pick), total)
     .map((s, i) => ({ ...s, color: colorFor(palette, s.label, i) }));
 
   return (
-    <ChartCard title={title} icon={icon}>
+    <ChartCard title={title} icon={icon} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}>
       <div style={{
         display: 'flex',
         alignItems: 'center',
@@ -466,18 +492,20 @@ export const BarCard = ({
   totalLabel = 'in total',
   emptyCopy,
   onBarClick,
+  onCardClick,
+  cardAriaLabel,
   footer,
   children
 }) => {
   const rows = (list || []).filter(Boolean);
   const total = rows.length;
-  if (total === 0) return <ChartCard title={title} icon={icon}><EmptyNote copy={emptyCopy} /></ChartCard>;
+  if (total === 0) return <ChartCard title={title} icon={icon} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}><EmptyNote copy={emptyCopy} /></ChartCard>;
 
   const fillFor = dominantTint(rows, (row) => String(pick(row) || 'Unspecified'), colorPick, colorPalette);
   const items = withPercent(countBy(rows, pick), total)
     .map((item) => ({ ...item, color: fillFor(item.label) }));
   return (
-    <ChartCard title={title} icon={icon} total={total}>
+    <ChartCard title={title} icon={icon} total={total} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}>
       <Bars items={items} onClick={onBarClick} />
       <span style={{ fontSize: '11px', color: '#768499', marginTop: '2px' }}>{totalLabel}</span>
       {footer}
@@ -506,11 +534,14 @@ export const ColumnCard = ({
   palette = 'status',
   totalLabel = 'filed in this window',
   emptyCopy,
+  onColumnClick,
+  onCardClick,
+  cardAriaLabel,
   footer,
   children
 }) => {
   const rows = (list || []).filter(Boolean);
-  if (rows.length === 0) return <ChartCard title={title} icon={icon}><EmptyNote copy={emptyCopy} /></ChartCard>;
+  if (rows.length === 0) return <ChartCard title={title} icon={icon} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}><EmptyNote copy={emptyCopy} /></ChartCard>;
 
   const now = new Date();
   const window = [];
@@ -548,12 +579,26 @@ export const ColumnCard = ({
   const max = Math.max(1, ...data.map((d) => d.value));
 
   return (
-    <ChartCard title={title} icon={icon} total={total}>
+    <ChartCard title={title} icon={icon} total={total} onCardClick={onCardClick} cardAriaLabel={cardAriaLabel}>
       <div style={{ display: 'flex', alignItems: 'flex-end', gap: '6px', height: '112px' }}>
         {data.map((d) => (
           <div
             key={d.key}
-            style={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end' }}
+            onClick={onColumnClick ? (e) => { e.stopPropagation(); onColumnClick(d); } : undefined}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              cursor: onColumnClick ? 'pointer' : undefined,
+              borderRadius: '6px',
+              transition: 'background 0.12s'
+            }}
+            onMouseEnter={onColumnClick ? (e) => { e.currentTarget.style.background = 'var(--bg-hover)'; } : undefined}
+            onMouseLeave={onColumnClick ? (e) => { e.currentTarget.style.background = 'transparent'; } : undefined}
           >
             <div style={{ fontSize: '11px', fontWeight: '700', color: '#0f172a', marginBottom: '4px', fontVariantNumeric: 'tabular-nums' }}>
               {d.value}

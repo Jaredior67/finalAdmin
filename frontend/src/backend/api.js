@@ -1,13 +1,16 @@
+import { toLocalISODate } from '../context/dataMappers';
+import { extractRawQrParam } from '../utils/qrLocationResolver';
+
 const resolveApiBase = () => {
   // 1. Explicit override via Vite env var (highest priority)
   if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_HOST) {
     // VITE_API_HOST should include protocol and hostname, e.g., http://192.168.254.154
     // Append /api if not already present
-    const base = import.meta.env.VITE_API_HOST.replace(/\/+$/,'');
+    const base = import.meta.env.VITE_API_HOST.replace(/\/+$/, '');
     return `${base}/api`;
   }
   if (typeof window !== 'undefined') {
-    const { hostname, port, protocol } = window.location;
+    const { hostname, port } = window.location;
     // Served directly by the backend on port 5000 — use relative path
     if (port === '5000') {
       return '/api';
@@ -16,7 +19,7 @@ const resolveApiBase = () => {
     // Vite proxies /api to port 5000 automatically on the host. Using '/api'
     // prevents mobile devices from failing if port 5000 is blocked by Windows Firewall.
     const isViteDev = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) ||
-                      port === '5173' || port === '5174';
+      port === '5173' || port === '5174';
     if (isViteDev) {
       return '/api';
     }
@@ -48,25 +51,25 @@ const normalizeRole = (value) => {
 const normalizeRoleTitle = (role) => {
   switch (role) {
     case 'superadmin':
-      return 'System Governance (Super Admin)';
+      return 'Super Administrator';
     case 'admin':
-      return 'PDAS Director (Admin)';
+      return 'PDAS Director';
     case 'campus_admin':
-      return 'Approver (Campus Administrator)';
+      return 'Campus Administrator';
     case 'supervisor':
       return 'Immediate Supervisor';
     case 'maintenance':
     case 'technician':
       return 'Maintenance Personnel';
     case 'staff':
-      return 'Staff Requester';
+      return 'Staff';
     case 'faculty':
     default:
-      return 'Faculty Requester';
+      return 'Faculty';
   }
 };
 
-const normalizeUser = (user) => {
+export const normalizeUser = (user) => {
   if (!user) return null;
 
   const firstName = user.first_name ?? user.firstName ?? '';
@@ -75,10 +78,11 @@ const normalizeUser = (user) => {
   const extName = user.ext_name ?? user.extName ?? '';
   const role = normalizeRole(user.role ?? user.userType ?? user.user_type);
   const computedName = [firstName, middleName, lastName, extName].filter(Boolean).join(' ').trim();
-  const displayName = user.name || computedName || user.email || 'User';
+  const displayName = computedName || user.name || user.email || 'User';
 
   const rawStatus = String(user.status || 'Active').trim().toLowerCase();
   const normalizedStatus = rawStatus === 'inactive' || rawStatus === 'suspended' ? 'Inactive' : 'Active';
+  const customRoleTitle = String(user.role_title ?? user.roleTitle ?? '').trim();
 
   return {
     ...user,
@@ -88,10 +92,14 @@ const normalizeUser = (user) => {
     lastName,
     extName,
     name: displayName,
+    initial: (firstName || displayName || 'U').charAt(0).toUpperCase(),
     email: user.email || user.gmail || '',
     department: user.department || '',
     office: user.office || '',
     contactNumber: user.contact_number ?? user.contactNumber ?? user.phone ?? '',
+    altEmail: user.alt_email ?? user.altEmail ?? '',
+    bio: user.bio ?? '',
+    avatarColor: user.avatar_color ?? user.avatarColor ?? '',
     gender: user.gender || '',
     address: user.address || '',
     birthday: user.birthday || '',
@@ -101,16 +109,20 @@ const normalizeUser = (user) => {
     idNumber: user.id_number ?? user.idNumber ?? '',
     role,
     userType: user.userType ?? user.user_type ?? role,
-    roleTitle: user.roleTitle || normalizeRoleTitle(role),
-    title: user.title || user.roleTitle || normalizeRoleTitle(role),
+    roleTitle: customRoleTitle || normalizeRoleTitle(role),
+    title: customRoleTitle || user.title || normalizeRoleTitle(role),
     status: normalizedStatus,
     availabilityStatus: user.availability_status ?? user.availabilityStatus ?? 'available',
-    specialization: user.specialization ?? user.trade ?? 'General Maintenance',
+    specialization: (role === 'maintenance' || role === 'technician') ? (user.specialization ?? user.trade ?? '') : '',
     // Supervisor designation — the DB column is is_supervisor (0/1).
     // Normalize to a boolean so every consumer (table badge, edit checkbox)
     // can just do Boolean(user.isSupervisor) without knowing the DB shape.
     isSupervisor: Boolean(user.is_supervisor ?? user.isSupervisor),
     is_supervisor: user.is_supervisor ?? (user.isSupervisor ? 1 : 0),
+    supervisorId: user.supervisor_id ?? user.supervisorId ?? null,
+    supervisorName: user.supervisor_name ?? user.supervisorName ?? null,
+    termStartYear: user.term_start_year ?? user.termStartYear ?? null,
+    termEndYear: user.term_end_year ?? user.termEndYear ?? null,
     academicRank: user.academic_rank ?? user.academicRank ?? '',
   };
 };
@@ -144,17 +156,42 @@ const normalizeRegistration = (row) => {
   };
 };
 
-export const getToken = () => localStorage.getItem(TOKEN_STORAGE_KEY);
+export const getToken = () => {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+};
 
 export const setToken = (token) => {
-  if (!token) {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    return;
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    if (!token) return;
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage errors in private/SSR environments
   }
-  localStorage.setItem(TOKEN_STORAGE_KEY, token);
 };
 
 export const setAuthToken = setToken;
+
+const REQUEST_TIMEOUT_MS = 20000;
+const WAKE_RETRY_DELAY_MS = 250;
+
+async function fetchWithTimeout(url, fetchOptions) {
+  if (fetchOptions.signal || typeof AbortController === 'undefined') {
+    return fetch(url, fetchOptions);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...fetchOptions, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function request(path, options = {}) {
   const headers = {
@@ -167,21 +204,31 @@ async function request(path, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
+  const method = String(options.method || 'GET').toUpperCase();
+  const canRetryOnWake = (method === 'GET' || method === 'HEAD') && !options.skipWakeRetry;
+
   let response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers,
-    });
-  } catch {
-    const err = new Error(
-      'Cannot reach the backend server. Make sure it is running via XAMPP and start-dev.bat.'
-    );
-    // No response at all — a network failure rather than a rejection, so the
-    // status is 0 and callers can tell "retry later" from "this is wrong".
-    err.status = 0;
-    err.isNetworkError = true;
-    throw err;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await fetchWithTimeout(`${API_BASE}${path}`, {
+        ...options,
+        headers,
+      });
+      break;
+    } catch {
+      if (attempt === 0 && canRetryOnWake) {
+        await new Promise((resolve) => setTimeout(resolve, WAKE_RETRY_DELAY_MS));
+        continue;
+      }
+      const err = new Error(
+        'Cannot reach the backend server. Make sure it is running via XAMPP and start-dev.bat.'
+      );
+      // No response at all — a network failure rather than a rejection, so the
+      // status is 0 and callers can tell "retry later" from "this is wrong".
+      err.status = 0;
+      err.isNetworkError = true;
+      throw err;
+    }
   }
 
   let payload = null;
@@ -205,10 +252,50 @@ async function request(path, options = {}) {
   return payload;
 }
 
-export const apiLogin = async (email, password, role) => {
+export const apiLogin = async (email, password, role, rememberMe = false) => {
   const payload = await request('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password, role }),
+    body: JSON.stringify({ email, password, role, rememberMe: Boolean(rememberMe) }),
+  });
+
+  return {
+    token: payload.token,
+    user: normalizeUser(payload.user),
+  };
+};
+
+export const getJwtExpiryMs = (token) => {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), '=');
+    const jsonStr = typeof atob === 'function'
+      ? atob(padded)
+      : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(jsonStr);
+    if (!payload || typeof payload.exp !== 'number') return null;
+    return payload.exp * 1000;
+  } catch {
+    return null;
+  }
+};
+
+export const isJwtUnexpired = (token) => {
+  const expMs = getJwtExpiryMs(token);
+  return expMs !== null && expMs > Date.now() + 5000;
+};
+
+export const apiGetMe = async () => {
+  const payload = await request('/auth/me');
+  return payload?.user ? normalizeUser(payload.user) : null;
+};
+
+export const apiRefreshTabSession = async (rememberMe = true) => {
+  const payload = await request('/auth/session-token', {
+    method: 'POST',
+    body: JSON.stringify({ rememberMe: Boolean(rememberMe) }),
   });
 
   return {
@@ -292,10 +379,23 @@ export const apiSendContactMessage = async ({ name, email, message, subject }) =
   });
 };
 
-export const apiSendMessage = async ({ recipientId, subject, body }) => {
+export const apiSendMessage = async ({ recipientId, subject, body, controlNo = null }) => {
   return request('/messages', {
     method: 'POST',
-    body: JSON.stringify({ recipientId, subject, body }),
+    body: JSON.stringify({ recipientId, subject, body, controlNo }),
+  });
+};
+
+export const apiEditMessage = async (id, body) => {
+  return request(`/messages/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ body }),
+  });
+};
+
+export const apiDeleteMessage = async (id) => {
+  return request(`/messages/${id}`, {
+    method: 'DELETE',
   });
 };
 
@@ -312,6 +412,19 @@ export const apiReplyMessage = async (id, body) => {
   return request(`/messages/${id}/replies`, {
     method: 'POST',
     body: JSON.stringify({ body }),
+  });
+};
+
+export const apiEditReply = async (messageId, replyId, body) => {
+  return request(`/messages/${messageId}/replies/${replyId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ body }),
+  });
+};
+
+export const apiDeleteReply = async (messageId, replyId) => {
+  return request(`/messages/${messageId}/replies/${replyId}`, {
+    method: 'DELETE',
   });
 };
 
@@ -375,6 +488,31 @@ export const apiUpdateCampusLocation = (id, { building, floor, room, description
 export const apiDeleteCampusLocation = (id) =>
   request(`/lookups/campus-locations/${id}`, { method: 'DELETE' });
 
+// ── Organizational Units (Offices & Departments + Immediate Supervisors) ────
+export const apiGetOrgUnits = async ({ includeArchived = true } = {}) => {
+  const qs = includeArchived ? '?includeArchived=true' : '';
+  const payload = await request(`/org-units${qs}`);
+  return Array.isArray(payload) ? payload : [];
+};
+
+export const apiCreateOrgUnit = (unitData) =>
+  request('/org-units', {
+    method: 'POST',
+    body: JSON.stringify(unitData),
+  });
+
+export const apiUpdateOrgUnit = (id, unitData) =>
+  request(`/org-units/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(unitData),
+  });
+
+export const apiArchiveOrgUnit = (id) =>
+  request(`/org-units/${id}/archive`, { method: 'PUT' });
+
+export const apiRestoreOrgUnit = (id) =>
+  request(`/org-units/${id}/unarchive`, { method: 'PUT' });
+
 export const apiCreateUser = async (userData = {}) => {
   const payload = {
     firstName: userData.firstName ?? userData.first_name ?? '',
@@ -395,6 +533,8 @@ export const apiCreateUser = async (userData = {}) => {
     idPhotoUrl: userData.idPhotoUrl || null,
     specialization: userData.specialization || null,
     academicRank: userData.academicRank ?? userData.academic_rank ?? null,
+    termStartYear: userData.termStartYear ?? userData.term_start_year ?? null,
+    termEndYear: userData.termEndYear ?? userData.term_end_year ?? null,
     isSupervisor: Boolean(userData.isSupervisor || userData.is_supervisor || userData.role === 'supervisor'),
     is_supervisor: (userData.isSupervisor || userData.is_supervisor || userData.role === 'supervisor') ? 1 : 0,
   };
@@ -408,9 +548,9 @@ export const apiCreateUser = async (userData = {}) => {
 export const apiUpdateUser = async (userId, updatedFields = {}) => {
   const payload = {
     firstName: updatedFields.firstName ?? updatedFields.first_name ?? null,
-    middleName: updatedFields.middleName ?? updatedFields.middle_name ?? null,
+    middleName: updatedFields.middleName !== undefined ? updatedFields.middleName : (updatedFields.middle_name !== undefined ? updatedFields.middle_name : null),
     lastName: updatedFields.lastName ?? updatedFields.last_name ?? null,
-    extName: updatedFields.extName ?? updatedFields.ext_name ?? null,
+    extName: updatedFields.extName !== undefined ? updatedFields.extName : (updatedFields.ext_name !== undefined ? updatedFields.ext_name : undefined),
     idNumber: updatedFields.idNumber !== undefined ? updatedFields.idNumber : (updatedFields.id_number !== undefined ? updatedFields.id_number : undefined),
     department: updatedFields.department ?? null,
     office: updatedFields.office ?? null,
@@ -423,6 +563,25 @@ export const apiUpdateUser = async (userId, updatedFields = {}) => {
     academicRank: updatedFields.academicRank ?? updatedFields.academic_rank ?? null,
     availabilityStatus: updatedFields.availabilityStatus ?? updatedFields.availability_status ?? null,
   };
+
+  if (updatedFields.termStartYear !== undefined || updatedFields.term_start_year !== undefined) {
+    payload.termStartYear = updatedFields.termStartYear !== undefined ? updatedFields.termStartYear : updatedFields.term_start_year;
+  }
+  if (updatedFields.termEndYear !== undefined || updatedFields.term_end_year !== undefined) {
+    payload.termEndYear = updatedFields.termEndYear !== undefined ? updatedFields.termEndYear : updatedFields.term_end_year;
+  }
+  if (updatedFields.roleTitle !== undefined || updatedFields.role_title !== undefined) {
+    payload.roleTitle = updatedFields.roleTitle !== undefined ? updatedFields.roleTitle : updatedFields.role_title;
+  }
+  if (updatedFields.altEmail !== undefined || updatedFields.alt_email !== undefined) {
+    payload.altEmail = updatedFields.altEmail !== undefined ? updatedFields.altEmail : updatedFields.alt_email;
+  }
+  if (updatedFields.bio !== undefined) {
+    payload.bio = updatedFields.bio;
+  }
+  if (updatedFields.avatarColor !== undefined || updatedFields.avatar_color !== undefined) {
+    payload.avatarColor = updatedFields.avatarColor !== undefined ? updatedFields.avatarColor : updatedFields.avatar_color;
+  }
 
   const photoVal = updatedFields.idPhotoUrl ?? updatedFields.id_photo_url ?? updatedFields.avatarUrl;
   if (photoVal !== undefined && photoVal !== null) {
@@ -442,10 +601,11 @@ export const apiUpdateUser = async (userId, updatedFields = {}) => {
     payload.isSupervisor = isSupervisor;
   }
 
-  return request(`/users/${userId}`, {
+  const res = await request(`/users/${userId}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
   });
+  return res?.user ? { ...res, user: normalizeUser(res.user) } : res;
 };
 
 export const apiSetUserStatus = async (userId, status) => {
@@ -476,16 +636,25 @@ export const apiGetSupervisorsList = async () => {
   return Array.isArray(payload) ? payload.map(normalizeUser) : [];
 };
 
-// { supervisors, employees, unassigned } — employees carry supervisor_id, which
-// GET /users does not return, so this is how the edit form shows the current
-// assignment of the account being edited.
+// Returns ONLY the active Immediate Supervisor(s) explicitly assigned to the
+// logged-in user by the Super Administrator.
+export const apiGetMySupervisors = async () => {
+  const payload = await request('/users/my-supervisors');
+  return Array.isArray(payload?.supervisors) ? payload.supervisors : [];
+};
+
+// { supervisors, employees, unassigned } — employees carry supervisor_id & supervisor_ids
 export const apiGetSupervisorAssignments = async () => request('/users/supervisor-assignments');
 
-// supervisorId: an account id to assign, or null to clear it ("Unassigned").
-export const apiAssignSupervisor = async (userId, supervisorId) =>
+// supervisorIdsOrId: array of supervisor IDs (0, 1, or multiple), or a single ID / null.
+export const apiAssignSupervisor = async (userId, supervisorIdsOrId) =>
   request(`/users/${userId}/assign-supervisor`, {
     method: 'PUT',
-    body: JSON.stringify({ supervisorId }),
+    body: JSON.stringify(
+      Array.isArray(supervisorIdsOrId)
+        ? { supervisorIds: supervisorIdsOrId }
+        : { supervisorId: supervisorIdsOrId }
+    ),
   });
 
 export const apiDesignateSupervisor = async (userId, isSupervisor) =>
@@ -587,7 +756,11 @@ export const apiSupervisorAction = async (id, actionData) => request(`/job-reque
 export const apiAdminAction = async (id, actionData) => request(`/job-requests/${id}/admin-action`, { method: 'POST', body: JSON.stringify(actionData) });
 export const apiApproverAction = async (id, actionData) => request(`/job-requests/${id}/approver-action`, { method: 'POST', body: JSON.stringify(actionData) });
 export const apiAssignTechnician = async (id, assignData) => request(`/job-requests/${id}/assign-technician`, { method: 'POST', body: JSON.stringify(assignData) });
+export const apiRespondToAssignment = async (id, responseData) => request(`/job-requests/${id}/assignment-response`, { method: 'POST', body: JSON.stringify(responseData) });
+export const apiSendForVerification = async (id, payload) => request(`/job-requests/${id}/send-for-verification`, { method: 'POST', body: JSON.stringify(payload) });
+export const apiVerifyJobRequest = async (id, verifyData) => request(`/job-requests/${id}/verify`, { method: 'POST', body: JSON.stringify(verifyData) });
 export const apiFlagReplacement = async (id, flagData) => request(`/job-requests/${id}/replacement-flag`, { method: 'POST', body: JSON.stringify(flagData) });
+export const apiReturnFlaggedToMaintenance = async (id, remarks = '') => request(`/job-requests/${id}/return-to-maintenance`, { method: 'POST', body: JSON.stringify({ remarks }) });
 export const apiUpdateProcurementStatus = async (id, procurementStatus) => request(`/job-requests/${id}/replacement-flag`, { method: 'PUT', body: JSON.stringify({ procurementStatus }) });
 export const apiArchiveJobRequest = async (id) => request(`/job-requests/${id}/archive`, { method: 'PUT' });
 export const apiUnarchiveJobRequest = async (id) => request(`/job-requests/${id}/unarchive`, { method: 'PUT' });
@@ -658,5 +831,42 @@ export const checkBackendHealth = async () => {
     return { online: false, error: `Server returned ${res.status}` };
   } catch {
     return { online: false, error: 'Backend server is not reachable.' };
+  }
+};
+
+export const apiGetSystemStatus = async () => request('/system/status');
+
+export const apiDownloadSystemBackup = async () => {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/system/backup`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    let message = `Failed to export backup (${res.status}).`;
+    try {
+      const data = await res.json();
+      if (data?.message) message = data.message;
+    } catch { /* non-JSON error body */ }
+    throw new Error(message);
+  }
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : `fixit-pdas-backup-${toLocalISODate(new Date())}.json`;
+  const blob = await res.blob();
+  return { blob, filename };
+};
+
+export const apiResolveCampusQr = async (rawCode) => {
+  const tag = extractRawQrParam(rawCode);
+  if (!tag) return null;
+  try {
+    const res = await fetch(`${API_BASE}/lookups/qr/${encodeURIComponent(tag)}`, { method: 'GET' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || !data.room) return null;
+    return data;
+  } catch {
+    return null;
   }
 };

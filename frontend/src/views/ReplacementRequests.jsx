@@ -1,30 +1,23 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  Search,
   Package,
   Trash2,
-  ShoppingBag,
   Clock,
-  ChevronRight,
-  Printer,
-  FileText
+  Eye,
+  CheckSquare,
+  RotateCcw
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { useOptionalToast } from '../components/ui/Toast';
 import { Modal } from '../components/common/Modal';
-import { PrintPortal } from '../components/common/PrintPortal';
-import { TechnicalAssessmentReportSheet } from '../components/common/TechnicalAssessmentReportSheet';
-import { printDocument } from '../utils/print';
-
-const PROCUREMENT_STAGES = [
-  { value: 'Pending Purchase Request (PR)', label: '1. PR Prep', step: 1, color: '#d97706', bg: '#fef3c7', border: '#fcd34d' },
-  { value: 'PR Submitted to Supply & BAC', label: '2. BAC / Supply', step: 2, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-  { value: 'Canvassing / Purchase Order (PO) Issued', label: '3. PO Issued', step: 3, color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe' },
-  { value: 'Delivered & Awaiting Installation', label: '4. Delivered', step: 4, color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' }
-];
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { SelectionActionBar } from '../components/common/SelectionActionBar';
+import { PageHeader } from '../components/common/PageHeader';
+import { ListSearchField } from '../components/common/ListSearchField';
+import { Pagination } from '../components/ui/Pagination';
 
 // Resolve the actual disposition of a flagged request, including the new
 // 'cannot_complete' type that was previously invisible in this view.
@@ -36,24 +29,92 @@ const getDisposition = (request) => {
   return 'replacement';
 };
 
-export const ReplacementRequests = () => {
-  const { requisitions, updateProcurementStatus } = useData();
+export const ReplacementRequests = ({ onBack, backLabel }) => {
+  const { requisitions, archiveRequisition, returnFlaggedToMaintenance, ticketSearch: globalSearch = '', focusedTicketRef, setFocusedTicketRef } = useData();
   const { currentUser, isAdmin } = useAuth();
   const toastCtx = useOptionalToast();
   const toast = toastCtx?.toast;
 
-  const [searchTerm, setSearchTerm] = useState('');
   // 'all' | 'replacement' | 'disposal' | 'cannot_complete'
   const [dispositionFilter, setDispositionFilter] = useState('all');
-  const [updatingId, setUpdatingId] = useState(null);
-  const [reportReq, setReportReq] = useState(null);
+  // In-section search (the top Navbar no longer owns a global search bar).
+  const [localSearch, setLocalSearch] = useState('');
+  const searchTerm = localSearch || globalSearch || '';
+  const [remarksReq, setRemarksReq] = useState(null);
+  const [returnTarget, setReturnTarget] = useState(null);
+  const [returnRemarks, setReturnRemarks] = useState('');
+  const [returning, setReturning] = useState(false);
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [isBulkArchiveOpen, setIsBulkArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
 
-  const handleUpdateStage = (reqId, newStage) => {
-    if (updateProcurementStatus) {
-      // Fix 2: pass raw numeric id so the backend WHERE id=? matches
-      updateProcurementStatus(reqId, newStage);
-      setUpdatingId(null);
-      if (toast) toast('Procurement status updated successfully.', 'success');
+  useEffect(() => {
+    if (!focusedTicketRef) return;
+    if (!requisitions || requisitions.length === 0) return;
+    const refStr = String(focusedTicketRef || '').trim().toLowerCase();
+    const found = (requisitions || []).find(r =>
+      String(r.controlNo || '').toLowerCase() === refStr ||
+      String(r.id || '').toLowerCase() === refStr ||
+      String(r.ticket_no || '').toLowerCase() === refStr ||
+      String(r.id_raw || '').toLowerCase() === refStr ||
+      String(r.officialTrackingNo || '').toLowerCase() === refStr
+    );
+    if (found) {
+      setRemarksReq(found);
+      setFocusedTicketRef(null);
+    }
+  }, [focusedTicketRef, requisitions, setFocusedTicketRef]);
+
+  const toggleSelectId = (id) => {
+    const key = String(id);
+    setSelectedIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const exitSelection = () => {
+    setIsSelecting(false);
+    setSelectedIds([]);
+  };
+
+  const handleConfirmReturn = async (e) => {
+    e?.preventDefault();
+    if (!returnTarget || !returnFlaggedToMaintenance) return;
+    setReturning(true);
+    try {
+      const res = await returnFlaggedToMaintenance(returnTarget.id, returnRemarks.trim());
+      if (res?.ok) {
+        toast?.('Request returned to Maintenance (Ongoing).', 'success');
+        setReturnTarget(null);
+        setReturnRemarks('');
+      }
+    } finally {
+      setReturning(false);
+    }
+  };
+
+  const handleConfirmArchive = async () => {
+    if (selectedIds.length === 0 || !archiveRequisition) return;
+    setArchiving(true);
+    let count = 0;
+    try {
+      const ids = [...selectedIds];
+      for (const id of ids) {
+        const ok = await archiveRequisition(id, { skipUndo: true, silent: true });
+        if (ok) count += 1;
+      }
+      if (count > 0) {
+        toast?.(count === 1 ? '1 record moved to Archive Center.' : `${count} records moved to Archive Center.`, 'success');
+      } else {
+        toast?.('Could not archive selected records. Please try again.', 'error');
+      }
+    } catch {
+      toast?.('Could not archive selected records. Please try again.', 'error');
+    } finally {
+      setArchiving(false);
+      setIsBulkArchiveOpen(false);
+      exitSelection();
     }
   };
 
@@ -106,30 +167,29 @@ export const ReplacementRequests = () => {
     });
   }, [flaggedRequests, dispositionFilter, searchTerm]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [dispositionFilter, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRequests.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRequests = useMemo(() => {
+    const startIdx = (safePage - 1) * pageSize;
+    return filteredRequests.slice(startIdx, startIdx + pageSize);
+  }, [filteredRequests, safePage, pageSize]);
+
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Asset Replacement</h1>
-          <p className="page-subtitle">
-            Flagged equipment and assets requiring replacement, disposal, or contractor coordination
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        breadcrumbs={['Management', 'Asset Replacement']}
+        title="Asset Replacement"
+        description="Flagged equipment and assets requiring replacement, disposal, or contractor coordination (outside active system scope)"
+        onBack={onBack}
+        backLabel={backLabel}
+      />
 
-      {/* Filter & Search Bar */}
-      <div className="filter-bar" style={{ marginBottom: '20px' }}>
-        <div className="search-input-wrapper">
-          <Search size={16} className="search-input-icon" />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search defective item, room location, defect reason, or ticket..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-        </div>
-
+      {/* Filter Bar */}
+      <div className="filter-bar" style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
         <select
           className="select-filter"
           value={dispositionFilter}
@@ -141,12 +201,55 @@ export const ReplacementRequests = () => {
           <option value="disposal">For Disposal ({disposalCount})</option>
           <option value="cannot_complete">Cannot Complete ({cannotCompleteCount})</option>
         </select>
+
+        <ListSearchField
+          value={localSearch}
+          onChange={setLocalSearch}
+          placeholder="Search tracking no., item, location…"
+          ariaLabel="Search replacement requests"
+          style={{ flex: '1 1 200px', maxWidth: '320px' }}
+        />
+
+        {isAdmin && !isSelecting && filteredRequests.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => { setIsSelecting(true); setSelectedIds([]); }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            <CheckSquare size={14} /> Select
+          </button>
+        )}
       </div>
+
+      {isSelecting && (() => {
+        const visibleKeys = filteredRequests.map((r) => String(r.id_raw ?? r.id));
+        const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedIds.includes(k));
+        return (
+          <SelectionActionBar
+            selectedCount={selectedIds.length}
+            totalVisible={visibleKeys.length}
+            allVisibleSelected={allVisibleSelected}
+            onToggleSelectAll={() => {
+              if (allVisibleSelected) {
+                setSelectedIds((prev) => prev.filter((k) => !visibleKeys.includes(k)));
+              } else {
+                setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+              }
+            }}
+            onAction={() => setIsBulkArchiveOpen(true)}
+            onCancel={exitSelection}
+            actionLabel="Archive"
+            actionVariant="archive"
+            isBusy={archiving}
+          />
+        );
+      })()}
 
       {/* List */}
       <div className="content-card">
         <div className="card-header">
-          <h2 className="card-title">Flagged Items ({filteredRequests.length})</h2>
+          <h2 className="card-title">Reported Items ({filteredRequests.length})</h2>
           <span style={{ fontSize: '12.5px', color: '#64748b', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: '700', padding: '2px 8px', borderRadius: '6px' }}>
               Replacement: {replacementCount}
@@ -171,275 +274,314 @@ export const ReplacementRequests = () => {
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '16px' }}>
-            {filteredRequests.map(request => {
+            {pagedRequests.map(request => {
               const disposition = getDisposition(request);
               const borderColor =
                 disposition === 'disposal' ? '#64748b'
-                : disposition === 'cannot_complete' ? '#ea580c'
-                : '#2563eb';
+                  : disposition === 'cannot_complete' ? '#ea580c'
+                    : '#2563eb';
+              const rowKey = String(request.id_raw ?? request.id);
+              const isChecked = selectedIds.includes(rowKey);
 
               return (
                 <div
                   key={request.id}
+                  className={isChecked ? 'selection-row-selected' : undefined}
+                  onClick={isSelecting ? () => toggleSelectId(rowKey) : undefined}
                   style={{
                     background: '#ffffff',
                     border: '1px solid #e2e8f0',
                     borderLeft: `4px solid ${borderColor}`,
                     borderRadius: '12px',
                     padding: '18px 20px',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+                    cursor: isSelecting ? 'pointer' : undefined
                   }}
                 >
                   {/* Header row */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '14px', fontWeight: '800', color: '#001f9c' }}>
-                          {request.controlNo || request.ticket_no || request.id}
-                        </span>
-
-                        {/* Type badge — disposition-aware label (Bug 6 fix) */}
-                        <span style={{
-                          background: '#fef2f2', color: '#b91c1c',
-                          fontSize: '11px', fontWeight: '700',
-                          padding: '2px 8px', borderRadius: '6px',
-                          display: 'inline-flex', alignItems: 'center', gap: '4px'
-                        }}>
-                          <AlertTriangle size={12} />
-                          {disposition === 'disposal'
-                            ? 'Condemned Asset'
-                            : disposition === 'cannot_complete'
-                            ? 'Cannot Complete'
-                            : 'Irreparable'}
-                        </span>
-
-                        {/* Disposition pill */}
-                        <span style={{
-                          background: disposition === 'disposal' ? 'var(--bg-sunken)' : (disposition === 'cannot_complete' ? '#fff7ed' : '#eff6ff'),
-                          color: disposition === 'disposal' ? '#475569'
-                            : disposition === 'cannot_complete' ? '#c2410c'
-                            : '#1d4ed8',
-                          border: `1px solid ${disposition === 'disposal' ? '#cbd5e1'
-                            : disposition === 'cannot_complete' ? '#fed7aa'
-                            : '#bfdbfe'}`,
-                          fontSize: '11px', fontWeight: '800',
-                          padding: '2px 8px', borderRadius: '6px',
-                          display: 'inline-flex', alignItems: 'center', gap: '4px'
-                        }}>
-                          {disposition === 'disposal'
-                            ? <><Trash2 size={12} /> For Disposal</>
-                            : disposition === 'cannot_complete'
-                            ? <><Clock size={12} /> External Contractor Needed</>
-                            : <><Package size={12} /> For Replacement</>}
-                        </span>
-                      </div>
-
-                      <h3 style={{ fontSize: '16px', fontWeight: '800', color: '#0f172a', margin: '4px 0 2px 0' }}>
-                        {disposition === 'cannot_complete'
-                          ? (request.maintenanceFlag?.scheduledWork || request.title || 'Pending Contractor Work')
-                          : (request.replacementFlag?.itemSpecs || request.title || 'Condemned Asset')}
-                      </h3>
-
-                      <div style={{ fontSize: '12.5px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <span><strong>Location:</strong> {request.location}</span>
-                        <span><strong>Flagged By:</strong> {request.replacementFlag?.flaggedBy || request.maintenanceFlag?.flaggedBy || '—'}</span>
-                        <span><strong>Date:</strong> {request.replacementFlag?.flaggedDate || request.maintenanceFlag?.flaggedDate || '—'}</span>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setReportReq(request)}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700 }}
-                        title="View and print official Maintenance Technical Assessment & Flag Report (PDF)"
-                      >
-                        <Printer size={14} /> View / Print PDF Form
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Reason row */}
-                  <div style={{
-                    background: 'var(--bg-sunken)',
-                    border: '1px solid var(--border-subtle, #e2e8f0)',
-                    borderRadius: '8px', padding: '10px 14px',
-                    fontSize: '12.5px', color: '#334155',
-                    marginBottom: (disposition === 'disposal' || disposition === 'cannot_complete') ? '0' : '14px'
-                  }}>
-                    <strong>Reason:</strong>{' '}
-                    {request.replacementFlag?.reason || request.maintenanceFlag?.reason || '—'}
-                  </div>
-
-                  {/* Cannot Complete — proposed contractor schedule (Bug 7) */}
-                  {disposition === 'cannot_complete' && (
-                    <div style={{
-                      background: '#fff7ed', border: '1px solid #fed7aa',
-                      borderRadius: '8px', padding: '10px 14px',
-                      fontSize: '12.5px', color: '#9a3412', marginTop: '10px'
-                    }}>
-                      {request.maintenanceFlag?.scheduledDate ? (
-                        <>
-                          <strong>Proposed Follow-Up:</strong>{' '}
-                          {request.maintenanceFlag.scheduledWork}{' '}on{' '}
-                          <strong>{request.maintenanceFlag.scheduledDate}</strong>
-                          {request.maintenanceFlag.scheduledTime
-                            ? ` at ${request.maintenanceFlag.scheduledTime}`
-                            : ''}
-                        </>
-                      ) : (
-                        'Awaiting contractor coordination — no proposed date yet.'
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+                      {isSelecting && (
+                        <input
+                          type="checkbox"
+                          className="selection-checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectId(rowKey)}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label={`Select ${request.controlNo || request.ticket_no || request.id}`}
+                          style={{ marginTop: '3px' }}
+                        />
                       )}
-                    </div>
-                  )}
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '14px', fontWeight: '800', color: '#001f9c' }}>
+                            {request.controlNo || request.ticket_no || request.id}
+                          </span>
 
-                  {/* Disposal note */}
-                  {disposition === 'disposal' && (
-                    <div style={{
-                      background: 'var(--bg-sunken)', border: '1px solid #e2e8f0',
-                      borderRadius: '8px', padding: '10px 14px',
-                      fontSize: '12.5px', color: '#475569', marginTop: '10px'
-                    }}>
-                      <strong>For Disposal:</strong> condemned asset — coordinate turnover and disposal with PDAS and Supply.
-                    </div>
-                  )}
-
-                  {/* Replacement only — 4-Stage Procurement Pipeline */}
-                  {disposition === 'replacement' && (() => {
-                    const currentStatus = request.replacementFlag?.procurementStatus || 'Pending Purchase Request (PR)';
-                    const activeStage = PROCUREMENT_STAGES.find(s => s.value === currentStatus) || PROCUREMENT_STAGES[0];
-                    const isUpdating = updatingId === request.id;
-
-                    return (
-                      <div style={{
-                        background: 'var(--bg-sunken)', border: '1px solid #e2e8f0',
-                        borderRadius: '10px', padding: '14px 16px', marginTop: '14px'
-                      }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <ShoppingBag size={14} color="#001f9c" />
-                            <span style={{ fontSize: '12px', fontWeight: '800', color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                              Procurement &amp; Supply Pipeline
-                            </span>
-                          </div>
+                          {/* Type badge — disposition-aware label (Bug 6 fix) */}
                           <span style={{
-                            fontSize: '11px', fontWeight: '700', padding: '2px 8px', borderRadius: '6px',
-                            background: activeStage.bg, color: activeStage.color, border: `1px solid ${activeStage.border}`
+                            background: '#fef2f2', color: '#b91c1c',
+                            fontSize: '11px', fontWeight: '700',
+                            padding: '2px 8px', borderRadius: '6px',
+                            display: 'inline-flex', alignItems: 'center', gap: '4px'
                           }}>
-                            {activeStage.label}
+                            <AlertTriangle size={12} />
+                            {disposition === 'disposal'
+                              ? 'Condemned Asset'
+                              : disposition === 'cannot_complete'
+                                ? 'Cannot Complete'
+                                : 'Irreparable'}
+                          </span>
+
+                          {/* Disposition pill */}
+                          <span style={{
+                            background: disposition === 'disposal' ? 'var(--bg-sunken)' : (disposition === 'cannot_complete' ? '#fff7ed' : '#eff6ff'),
+                            color: disposition === 'disposal' ? '#475569'
+                              : disposition === 'cannot_complete' ? '#c2410c'
+                                : '#1d4ed8',
+                            border: `1px solid ${disposition === 'disposal' ? '#cbd5e1'
+                              : disposition === 'cannot_complete' ? '#fed7aa'
+                                : '#bfdbfe'}`,
+                            fontSize: '11px', fontWeight: '800',
+                            padding: '2px 8px', borderRadius: '6px',
+                            display: 'inline-flex', alignItems: 'center', gap: '4px'
+                          }}>
+                            {disposition === 'disposal'
+                              ? <><Trash2 size={12} /> For Disposal</>
+                              : disposition === 'cannot_complete'
+                                ? <><Clock size={12} /> External Contractor Needed</>
+                                : <><Package size={12} /> For Replacement</>}
                           </span>
                         </div>
 
-                        {/* 4-Step Progress Bar */}
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', marginBottom: isAdmin ? '12px' : '4px' }}>
-                          {PROCUREMENT_STAGES.map(stage => {
-                            const isDone = activeStage.step >= stage.step;
-                            const isCurrent = activeStage.step === stage.step;
-                            return (
-                              <div key={stage.step} style={{ textAlign: 'center' }}>
-                                <div style={{
-                                  height: '6px', borderRadius: '999px',
-                                  background: isDone ? stage.color : '#e2e8f0', marginBottom: '4px'
-                                }} />
-                                <span style={{
-                                  fontSize: '10px',
-                                  fontWeight: isCurrent ? '800' : '600',
-                                  color: isCurrent ? stage.color : (isDone ? '#475569' : '#94a3b8')
-                                }}>
-                                  {stage.label}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
+                        <h3 style={{ fontSize: '16px', fontWeight: '800', color: '#0f172a', margin: '4px 0 2px 0' }}>
+                          {disposition === 'cannot_complete'
+                            ? (request.maintenanceFlag?.scheduledWork || request.title || 'Pending Contractor Work')
+                            : (request.replacementFlag?.itemSpecs || request.title || 'Condemned Asset')}
+                        </h3>
 
-                        {/* Admin Stage Update Control */}
-                        {isAdmin && (
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed #cbd5e1' }}>
-                            {isUpdating ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                <select
-                                  className="form-select"
-                                  defaultValue={currentStatus}
-                                  onChange={(e) => handleUpdateStage(request.id, e.target.value)}
-                                  style={{ fontSize: '12px', padding: '4px 8px', height: '30px' }}
-                                >
-                                  {PROCUREMENT_STAGES.map(s => (
-                                    <option key={s.value} value={s.value}>
-                                      {s.label} ({s.value})
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => setUpdatingId(null)}
-                                  style={{ height: '30px', padding: '0 8px', fontSize: '11.5px' }}
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => setUpdatingId(request.id)}
-                                style={{ fontSize: '11.5px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '4px' }}
-                              >
-                                <ChevronRight size={13} /> Update Procurement Stage
-                              </button>
-                            )}
-                          </div>
-                        )}
+                        <div style={{ fontSize: '12.5px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                          <span><strong>Location:</strong> {request.location}</span>
+                          <span><strong>Flagged By:</strong> {request.replacementFlag?.flaggedBy || request.maintenanceFlag?.flaggedBy || '—'}</span>
+                          <span><strong>Date:</strong> {request.replacementFlag?.flaggedDate || request.maintenanceFlag?.flaggedDate || '—'}</span>
+                        </div>
                       </div>
-                    );
-                  })()}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="btn btn-outline-primary btn-sm"
+                        onClick={() => setRemarksReq(request)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700 }}
+                        title="View maintenance personnel remarks"
+                      >
+                        <Eye size={14} /> View Remarks
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setReturnTarget(request);
+                            setReturnRemarks('');
+                          }}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700 }}
+                          title="Return this request to Maintenance (Ongoing)"
+                        >
+                          <RotateCcw size={14} /> Return to Maintenance
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
+        <Pagination
+          page={safePage}
+          pageSize={pageSize}
+          totalItems={filteredRequests.length}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+        />
       </div>
 
-      {/* Printable / Exportable PDF Form Report Modal */}
-      {reportReq && (
-        <Modal
-          isOpen={Boolean(reportReq)}
-          onClose={() => setReportReq(null)}
-          onBack={() => setReportReq(null)}
-          title={`Maintenance Technical Assessment & Flag Report (QF-PDAS-TA-02) — ${reportReq.controlNo || reportReq.ticket_no || reportReq.id}`}
-          maxWidth="820px"
-          footer={
-            <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '12px', color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <FileText size={14} /> Official Printable / Exportable PDF Form (Use "Save as PDF" in your print dialog)
-              </span>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setReportReq(null)}>
+      {/* Maintenance Remarks Modal */}
+      {remarksReq && (() => {
+        const disposition = getDisposition(remarksReq);
+        const flagReason = remarksReq.replacementFlag?.reason || remarksReq.maintenanceFlag?.reason || '';
+        const techNotes = remarksReq.technicianNotes || '';
+        const flaggedBy = remarksReq.replacementFlag?.flaggedBy || remarksReq.maintenanceFlag?.flaggedBy || 'Maintenance Personnel';
+        const flaggedDate = remarksReq.replacementFlag?.flaggedDate || remarksReq.maintenanceFlag?.flaggedDate || '—';
+        const itemSpecs = remarksReq.replacementFlag?.itemSpecs || '';
+        const scheduledWork = remarksReq.maintenanceFlag?.scheduledWork || '';
+        const scheduledDate = remarksReq.maintenanceFlag?.scheduledDate || '';
+        const scheduledTime = remarksReq.maintenanceFlag?.scheduledTime || '';
+        const showAdditionalNotes = Boolean(techNotes && techNotes.trim() && techNotes.trim() !== flagReason.trim());
+
+        return (
+          <Modal
+            isOpen={Boolean(remarksReq)}
+            onClose={() => setRemarksReq(null)}
+            title={`Maintenance Remarks — ${remarksReq.controlNo || remarksReq.ticket_no || remarksReq.id}`}
+            maxWidth="560px"
+            footer={
+              <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%', alignItems: 'center', gap: '8px' }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRemarksReq(null)}>
                   Close
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => printDocument()}
-                >
-                  <Printer size={14} /> Print / Save as PDF
-                </button>
               </div>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{
+                background: 'var(--bg-sunken)',
+                border: '1px solid var(--border-subtle, #e2e8f0)',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                fontSize: '12.5px',
+                color: '#475569',
+                display: 'grid',
+                gap: '4px'
+              }}>
+                <div style={{ fontSize: '14px', fontWeight: '800', color: '#0f172a' }}>
+                  {disposition === 'cannot_complete'
+                    ? (scheduledWork || remarksReq.title || 'Pending Contractor Work')
+                    : (itemSpecs || remarksReq.title || 'Condemned Asset')}
+                </div>
+                <div><strong>Location:</strong> {remarksReq.location || '—'}</div>
+                <div><strong>Flagged By:</strong> {flaggedBy} · <strong>Date:</strong> {flaggedDate}</div>
+              </div>
+
+              <div style={{
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-subtle, #e2e8f0)',
+                borderLeft: '4px solid #001f9c',
+                borderRadius: '10px',
+                padding: '14px 16px'
+              }}>
+                <div style={{ fontSize: '11.5px', fontWeight: '800', color: '#001f9c', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>
+                  Maintenance Personnel Remarks
+                </div>
+                <div style={{ fontSize: '13.5px', color: '#0f172a', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+                  {flagReason || techNotes || 'No remarks recorded by maintenance personnel.'}
+                </div>
+              </div>
+
+              {itemSpecs && disposition === 'replacement' && (
+                <div style={{
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '12.5px',
+                  color: '#1e3a8a'
+                }}>
+                  <strong>Recommended Replacement / Unit Specs:</strong> {itemSpecs}
+                </div>
+              )}
+
+              {disposition === 'cannot_complete' && (
+                <div style={{
+                  background: '#fff7ed',
+                  border: '1px solid #fed7aa',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '12.5px',
+                  color: '#9a3412'
+                }}>
+                  {scheduledDate ? (
+                    <>
+                      <strong>Proposed Follow-Up:</strong> {scheduledWork} on <strong>{scheduledDate}</strong>
+                      {scheduledTime ? ` at ${scheduledTime}` : ''}
+                    </>
+                  ) : (
+                    'Awaiting contractor coordination — no proposed date yet.'
+                  )}
+                </div>
+              )}
+
+              {showAdditionalNotes && (
+                <div style={{
+                  background: 'var(--bg-sunken)',
+                  border: '1px solid var(--border-subtle, #e2e8f0)',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '12.5px',
+                  color: '#334155'
+                }}>
+                  <strong>Technician Work Log:</strong> {techNotes}
+                </div>
+              )}
             </div>
-          }
+          </Modal>
+        );
+      })()}
+
+      {/* Return to Maintenance Modal */}
+      {returnTarget && (
+        <Modal
+          isOpen={Boolean(returnTarget)}
+          onClose={() => !returning && setReturnTarget(null)}
+          title={`Return to Maintenance — ${returnTarget.controlNo || returnTarget.ticket_no || returnTarget.id}`}
+          maxWidth="480px"
         >
-          <div className="jr-preview-sheet-wrap">
-            <TechnicalAssessmentReportSheet req={reportReq} />
-          </div>
+          <form onSubmit={handleConfirmReturn}>
+            <p style={{ margin: '0 0 12px 0', fontSize: '13.5px', color: '#475569', lineHeight: 1.5 }}>
+              This will move the request back to <strong>Ongoing</strong> in the assigned maintenance personnel&apos;s work queue and remove it from Asset Replacement.
+            </p>
+            <div className="form-group" style={{ marginBottom: '16px' }}>
+              <label className="form-label" htmlFor="return-maint-remarks">
+                Note for Maintenance Personnel (Optional)
+              </label>
+              <textarea
+                id="return-maint-remarks"
+                className="form-input"
+                rows={3}
+                value={returnRemarks}
+                onChange={(e) => setReturnRemarks(e.target.value)}
+                placeholder="e.g., Replacement unit delivered — proceed with installation, or please re-inspect."
+                disabled={returning}
+                style={{ width: '100%', resize: 'vertical' }}
+              />
+            </div>
+            <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-outline-primary btn-sm"
+                onClick={() => setReturnTarget(null)}
+                disabled={returning}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={returning}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <RotateCcw size={14} /> {returning ? 'Returning…' : 'Return to Maintenance'}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
-      {reportReq && (
-        <PrintPortal>
-          <TechnicalAssessmentReportSheet req={reportReq} />
-        </PrintPortal>
-      )}
+
+      <ConfirmDialog
+        isOpen={isBulkArchiveOpen}
+        onClose={() => !archiving && setIsBulkArchiveOpen(false)}
+        onConfirm={handleConfirmArchive}
+        title={`Archive ${selectedIds.length === 1 ? 'Selected Item' : `${selectedIds.length} Selected Items`}?`}
+        message={`Move ${selectedIds.length === 1 ? 'this selected record' : `these ${selectedIds.length} selected records`} to the Archive Center? You can restore them anytime from Archives.`}
+        confirmText={archiving ? 'Archiving…' : `Archive (${selectedIds.length})`}
+        cancelText="Cancel"
+        isLoading={archiving}
+      />
     </div>
   );
 };

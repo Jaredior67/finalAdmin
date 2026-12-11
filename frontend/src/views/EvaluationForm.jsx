@@ -1,15 +1,20 @@
 import React, { useState, useMemo } from 'react';
-import { CheckCircle2, Send, ShieldCheck, Info } from 'lucide-react';
+import { Send, ShieldCheck, Info } from 'lucide-react';
 import { useOfflineAutoSave } from '../utils/useOfflineAutoSave';
 import { AutoSaveIndicator } from '../components/common/AutoSaveIndicator';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
+import { resolveCsmUnitCode } from '../utils/csmDocCode';
 import isatuLogo from '../assets/isatu-logo.png';
 
 export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, onSubmitted }) => {
   const { csmTemplateConfig } = useData() || {};
   const { currentUser } = useAuth() || {};
   const cfg = csmTemplateConfig || {};
+  const previewUnitCode = useMemo(
+    () => resolveCsmUnitCode(request.department || currentUser?.department || request.office || currentUser?.office || ''),
+    [request.department, request.office, currentUser?.department, currentUser?.office]
+  );
 
   // Automated pre-fill values
   const todayFormatted = useMemo(() => {
@@ -116,12 +121,12 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
   ];
 
   const ratingOptions = [
-    { score: 5, label: 'Strongly Agree', emoji: '😃' },
-    { score: 4, label: 'Agree', emoji: '🙂' },
-    { score: 3, label: 'Neutral', emoji: '😐' },
-    { score: 2, label: 'Disagree', emoji: '🙁' },
-    { score: 1, label: 'Strongly Disagree', emoji: '😫' },
-    { score: 0, label: 'N/A', emoji: '🚫' }
+    { score: 5, label: 'Strongly Agree' },
+    { score: 4, label: 'Agree' },
+    { score: 3, label: 'Neutral' },
+    { score: 2, label: 'Disagree' },
+    { score: 1, label: 'Strongly Disagree' },
+    { score: 0, label: 'N/A' }
   ];
 
   const handleSubmit = async (event) => {
@@ -148,6 +153,8 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
     setError('');
 
     try {
+      const normalizedCc2 = cc1 === '4' ? '5' : cc2;
+      const normalizedCc3 = cc1 === '4' ? '4' : cc3;
       await submitEvaluation(request.id, {
         submittedBy: requesterName || currentUser?.name || request.requestedBy,
         consent,
@@ -158,8 +165,8 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
         region,
         serviceAvailed,
         cc1,
-        cc2,
-        cc3,
+        cc2: normalizedCc2,
+        cc3: normalizedCc3,
         ...sqds,
         suggestions,
         email
@@ -177,7 +184,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
     <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* Header Banner */}
       <div style={{
-        background: 'linear-gradient(135deg, #001f9c 0%, #1e3a8a 100%)',
+        background: '#071746',
         color: '#ffffff',
         padding: '16px 20px',
         borderRadius: '10px',
@@ -197,7 +204,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
               {cfg.documentTitle || 'CLIENT SATISFACTION MEASUREMENT'}
             </h3>
             <div style={{ fontSize: '11px', opacity: 0.85, marginTop: '2px' }}>
-              Doc. Code: <strong>{cfg.documentCode || 'QF-HRM-15'}</strong> • Rev: <strong>{cfg.revisionNo || '07'}</strong>
+              Department: <strong>{previewUnitCode}</strong> • Doc. Code: <strong>QF-{previewUnitCode}-## (Auto-generated upon submission)</strong> • Rev: <strong>{cfg.revisionNo || '07'}</strong>
             </div>
           </div>
         </div>
@@ -283,7 +290,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
 
         <div>
           <label style={{ fontWeight: '700', color: '#475569', display: 'block', marginBottom: '4px' }}>Sex &amp; Age</label>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+          <div className="form-grid-2-mobile" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
             <select className="form-select" style={{ minWidth: 0 }} value={sex} onChange={(e) => setSex(e.target.value)}>
               <option value="Male">Male</option>
               <option value="Female">Female</option>
@@ -332,7 +339,19 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
               ['4', '4. I do not know what a CC is (N/A on CC2 and CC3).']
             ].map(([val, label]) => (
               <label key={val} style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', padding: '4px 6px', borderRadius: '4px', background: cc1 === val ? '#eff6ff' : 'transparent' }}>
-                <input type="radio" name="cc1" value={val} checked={cc1 === val} onChange={() => setCc1(val)} />
+                <input
+                  type="radio"
+                  name="cc1"
+                  value={val}
+                  checked={cc1 === val}
+                  onChange={() => {
+                    setCc1(val);
+                    if (val === '4') {
+                      setCc2('5');
+                      setCc3('4');
+                    }
+                  }}
+                />
                 <span>{label}</span>
               </label>
             ))}
@@ -407,7 +426,7 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
                   border: '1px solid #f1f5f9',
                   borderRadius: '8px',
                   padding: '10px 12px',
-                  background: currentScore !== null && currentScore !== undefined ? '#f8fafc' : '#ffffff',
+                  background: currentScore !== null && currentScore !== undefined ? 'var(--bg-sunken)' : 'var(--bg-card)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '8px'
@@ -433,19 +452,21 @@ export const EvaluationForm = ({ request = {}, requesterName, submitEvaluation, 
                           flexDirection: 'column',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          padding: '6px 2px',
+                          padding: '8px 4px',
                           borderRadius: '6px',
                           border: isSelected ? '2px solid #001f9c' : '1px solid #e2e8f0',
-                          background: isSelected ? '#eff6ff' : '#f8fafc',
+                          background: isSelected ? '#eff6ff' : 'var(--bg-sunken)',
                           color: isSelected ? '#001f9c' : '#475569',
                           fontWeight: isSelected ? '700' : '500',
                           cursor: 'pointer',
                           transition: 'all 0.15s ease'
                         }}
                       >
-                        <span style={{ fontSize: '16px' }}>{opt.emoji}</span>
-                        <span style={{ fontSize: '11px', marginTop: '2px', textAlign: 'center' }}>
+                        <span style={{ fontSize: '14px', fontWeight: '800', lineHeight: 1.1 }}>
                           {opt.score === 0 ? 'N/A' : opt.score}
+                        </span>
+                        <span style={{ fontSize: '10px', marginTop: '3px', textAlign: 'center', lineHeight: 1.15 }}>
+                          {opt.label}
                         </span>
                       </button>
                     );

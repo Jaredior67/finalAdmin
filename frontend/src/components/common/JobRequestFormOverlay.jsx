@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Save, Printer, X, FileText, Layers, Stamp, ArrowRight, ArrowLeft, ImagePlus, AlertCircle, AlertTriangle, ChevronDown } from 'lucide-react';
+import { Stamp, ImagePlus, AlertCircle, AlertTriangle } from 'lucide-react';
 import { Modal } from './Modal';
 import { FormField, TextInput, SelectInput } from '../ui/FormField';
 import { JobRequestPrintSheet } from './JobRequestPrintSheet';
@@ -10,10 +10,11 @@ import { JobRequestLocationStep, buildBuildingIndex, joinLocation } from './JobR
 import { SCOPE_SECTIONS, CATEGORY_SCOPE_KEY, CATEGORY_OPTIONS, requesterDisplayName } from '../../utils/jobRequestIntake';
 import { Spinner } from '../ui/Spinner';
 import { useOptionalToast } from '../ui/Toast';
-import { apiGetSupervisorsList } from '../../backend/api';
+import { capitalizeFirstLetter, capitalizeWords } from '../../utils/inputValidation';
+import { apiGetMySupervisors } from '../../backend/api';
 import { useOfflineAutoSave } from '../../utils/useOfflineAutoSave';
-import { AutoSaveIndicator } from './AutoSaveIndicator';
 import { countWords, clampWords, DESCRIPTION_WORD_LIMIT } from '../../utils/wordLimit';
+import { checkOfficeHours } from '../../utils/officeHours';
 export { SCOPE_SECTIONS };
 
 const blankScope = () => ({
@@ -76,7 +77,6 @@ function getScopeSectionForCategory(category) {
 // Large, easy-to-type controls (44px targets, 14.5px type).
 const inputStyle = { width: '100%', minHeight: '44px', padding: '11px 13px', borderRadius: '8px', border: '1.5px solid #cbd5e1', fontSize: '14.5px', color: '#0f172a', background: '#ffffff' };
 const labelStyle = { fontSize: '12px', fontWeight: '800', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px', display: 'block' };
-const sectionBox = { border: '1px solid #e2e8f0', borderRadius: '12px', padding: '20px', background: '#ffffff' };
 const checkStyle = { accentColor: '#001f9c', width: '17px', height: '17px', cursor: 'pointer', flexShrink: 0 };
 
 /* "Date of Request" on the official form, as a local calendar day.
@@ -106,7 +106,11 @@ function buildState(src = {}, locs = [], fallbackUser = null) {
     ? { building: src.building, floor: src.floor || '', room: src.room, location: src.location || '' }
     : splitLocation(src, locs);
   const defaultRequester = src.requestedBy || src.clientName || requesterDisplayName(fallbackUser) || '';
-  const defaultOffice = src.department || src.office || src.officeOfClient || fallbackUser?.department || '';
+  const defaultOffice = src.office || src.department || src.officeOfClient || (
+    fallbackUser?.role === 'staff'
+      ? (fallbackUser?.office || fallbackUser?.department || '')
+      : (fallbackUser?.department || fallbackUser?.office || '')
+  );
 
   const normalizeUrgencyChoice = (u) => {
     if (!u) return '';
@@ -117,13 +121,16 @@ function buildState(src = {}, locs = [], fallbackUser = null) {
     return u;
   };
 
-  // Campus Admin self-endorses: pre-fill immediate supervisor with their own name
+  // Campus Administrator self-endorses: pre-fill immediate supervisor with their own name
   const isCampusAdmin = fallbackUser?.role === 'campus_admin';
   const adminSelfName = isCampusAdmin
     ? [fallbackUser.first_name || fallbackUser.firstName, fallbackUser.last_name || fallbackUser.lastName].filter(Boolean).join(' ') || fallbackUser.email || ''
     : '';
+  const assignedList = Array.isArray(fallbackUser?.assignedSupervisors) ? fallbackUser.assignedSupervisors : [];
+  const singleAssigned = assignedList.length === 1 ? assignedList[0] : null;
   const defaultSupervisor = src.immediateSupervisor
-    || (isCampusAdmin ? adminSelfName : (fallbackUser?.assignedSupervisor || fallbackUser?.supervisorName || fallbackUser?.immediateSupervisor || ''));
+    || (isCampusAdmin ? adminSelfName : (singleAssigned?.name || (assignedList.length === 0 ? (fallbackUser?.assignedSupervisor || '') : '')));
+  const defaultSupervisorId = src.supervisorId ?? (singleAssigned?.id ?? (assignedList.length === 0 && fallbackUser?.assignedSupervisor ? (fallbackUser?.supervisor_id ?? null) : null));
 
   return {
     date: src.date || localTodayISO(),
@@ -138,6 +145,7 @@ function buildState(src = {}, locs = [], fallbackUser = null) {
     qrCodeRef: src.qrCodeRef || '',
     locationId: /^\d+$/.test(String(src.locationId ?? '')) ? Number(src.locationId) : null,
     immediateSupervisor: defaultSupervisor,
+    supervisorId: defaultSupervisorId,
     contactNumber: src.contactNumber || fallbackUser?.phone || fallbackUser?.contactNumber || '',
     title: src.title || '',
     category: src.category || '',
@@ -159,9 +167,9 @@ export const JobRequestFormOverlay = ({
   initialReq = {},
   onSave,
   onSaveAndPrint,
-  title = 'Standard Job Request Form (QF-PDAS-DC-01) — Edit Before Print',
+  title: _title = 'Standard Job Request Form (QF-PDAS-DC-01) — Edit Before Print',
   allowActionTaken = true,
-  allowFinalAction = false,
+  allowFinalAction: _allowFinalAction = false,
   autoOpenScanner = false,
 }) => {
   const { campusLocations } = useData();
@@ -169,7 +177,7 @@ export const JobRequestFormOverlay = ({
   const toastCtx = useOptionalToast();
   const toast = toastCtx?.toast;
   // Detect if the filer is a campus_admin — they self-endorse and self-approve
-  const isCampusAdminFiling = !Boolean(initialReq?.controlNo || initialReq?.id) && currentUser?.role === 'campus_admin';
+  const isCampusAdminFiling = !(initialReq?.controlNo || initialReq?.id) && currentUser?.role === 'campus_admin';
   const [form, setForm] = useState(() => buildState(initialReq, campusLocations, currentUser));
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -199,7 +207,23 @@ export const JobRequestFormOverlay = ({
     ? `edit_req_${initialReq.id || initialReq.controlNo}`
     : `new_job_request_form_${currentUser?.id || 'guest'}`;
 
-  const { isOnline, lastSaved, hasDraft, clearDraft } = useOfflineAutoSave(
+  // ── Assigned Immediate Supervisor(s) (strictly Superadmin-assigned) ─────
+  const initialAssignedSups = Array.isArray(currentUser?.assignedSupervisors)
+    ? currentUser.assignedSupervisors
+    : (currentUser?.supervisor_id && currentUser?.assignedSupervisor
+        ? [{ id: Number(currentUser.supervisor_id), name: currentUser.assignedSupervisor }]
+        : []);
+  const [assignedSupervisors, setAssignedSupervisors] = useState(initialAssignedSups);
+  const [supervisorsLoaded, setSupervisorsLoaded] = useState(isCampusAdminFiling || isEditingExisting);
+  // Campus Administrator self-endorses: pre-populate the supervisor query with their own name
+  const campusAdminSelfName = isCampusAdminFiling
+    ? [currentUser?.first_name || currentUser?.firstName, currentUser?.last_name || currentUser?.lastName].filter(Boolean).join(' ') || currentUser?.email || ''
+    : '';
+  const initialSupName = initialReq?.immediateSupervisor
+    || (isCampusAdminFiling ? campusAdminSelfName : (initialAssignedSups.length === 1 ? initialAssignedSups[0].name : ''));
+  const [supQuery, setSupQuery] = useState(initialSupName);
+
+  const { lastSaved, hasDraft, clearDraft } = useOfflineAutoSave(
     formDraftKey,
     form,
     (draftData) => {
@@ -208,9 +232,19 @@ export const JobRequestFormOverlay = ({
         const resolvedName = (draftData.requestedBy && draftData.requestedBy !== 'Florelyn Etanong')
           ? draftData.requestedBy
           : (defaultRequester || draftData.requestedBy || '');
+        const scannedBase = buildState(initialReq, campusLocations, currentUser);
+        const hasScannedLocation = Boolean(initialReq?.qrCodeRef || (initialReq?.building && initialReq?.room));
         setForm(prev => ({
           ...prev,
           ...draftData,
+          ...(hasScannedLocation ? {
+            building: scannedBase.building,
+            floor: scannedBase.floor,
+            room: scannedBase.room,
+            location: scannedBase.location,
+            qrCodeRef: scannedBase.qrCodeRef,
+            locationId: scannedBase.locationId,
+          } : {}),
           requestedBy: resolvedName,
           scopeOfWorks: { ...blankScope(), ...(draftData.scopeOfWorks || {}) },
           actionTaken: {
@@ -235,25 +269,21 @@ export const JobRequestFormOverlay = ({
     setPhotoName(initialReq?.photoName || '');
   };
 
-  // ── Supervisor auto-assignment ──────────────────────────────────────────
-  const [supervisors, setSupervisors] = useState([]);
-  // Campus Admin self-endorses: pre-populate the supervisor query with their own name
-  const campusAdminSelfName = isCampusAdminFiling
-    ? [currentUser?.first_name || currentUser?.firstName, currentUser?.last_name || currentUser?.lastName].filter(Boolean).join(' ') || currentUser?.email || ''
-    : '';
-  const initialSupName = initialReq?.immediateSupervisor
-    || (isCampusAdminFiling ? campusAdminSelfName : (currentUser?.assignedSupervisor || currentUser?.supervisorName || currentUser?.immediateSupervisor || ''));
-  const [supQuery, setSupQuery] = useState(initialSupName);
-
   const refreshSupervisors = useCallback(() => {
-    apiGetSupervisorsList()
-      .then((list) => setSupervisors(Array.isArray(list) ? list : []))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    refreshSupervisors();
-  }, [refreshSupervisors]);
+    if (isCampusAdminFiling) {
+      setSupervisorsLoaded(true);
+      return;
+    }
+    apiGetMySupervisors()
+      .then((list) => {
+        const clean = Array.isArray(list) ? list : [];
+        setAssignedSupervisors(clean);
+        setSupervisorsLoaded(true);
+      })
+      .catch(() => {
+        setSupervisorsLoaded(true);
+      });
+  }, [isCampusAdminFiling]);
 
   useEffect(() => {
     if (isOpen) {
@@ -261,21 +291,44 @@ export const JobRequestFormOverlay = ({
     }
   }, [isOpen, refreshSupervisors]);
 
-  // Automatically resolve and assign immediate supervisor for requesters
+  // Synchronize Immediate Supervisor field strictly with Superadmin-assigned supervisor(s)
   useEffect(() => {
-    if (supervisors.length > 0 && !isCampusAdminFiling) {
-      if (!form.immediateSupervisor) {
-        const match = (currentUser?.supervisor_id && supervisors.find(s => Number(s.id) === Number(currentUser.supervisor_id)))
-          || (currentUser?.department && supervisors.find(s => s.department && s.department.toLowerCase() === currentUser.department.toLowerCase()))
-          || supervisors[0];
-        if (match) {
-          const fullName = `${match.firstName} ${match.middleName ? match.middleName + ' ' : ''}${match.lastName}`.trim();
-          setForm(prev => ({ ...prev, immediateSupervisor: fullName }));
-          setSupQuery(fullName);
-        }
-      }
+    if (isCampusAdminFiling || isEditingExisting || !supervisorsLoaded) return;
+    if (assignedSupervisors.length === 0) {
+      setForm(prev => (prev.immediateSupervisor || prev.supervisorId
+        ? { ...prev, immediateSupervisor: '', supervisorId: null }
+        : prev));
+      setSupQuery('');
+    } else if (assignedSupervisors.length === 1) {
+      const only = assignedSupervisors[0];
+      setForm(prev => (
+        prev.immediateSupervisor === only.name && Number(prev.supervisorId) === Number(only.id)
+          ? prev
+          : { ...prev, immediateSupervisor: only.name, supervisorId: only.id }
+      ));
+      setSupQuery(only.name);
+    } else {
+      // Multiple assigned supervisors: keep current selection only if it is still in the assigned list
+      setForm(prev => {
+        const stillValid = assignedSupervisors.find(s => Number(s.id) === Number(prev.supervisorId));
+        if (stillValid) return prev;
+        if (!prev.immediateSupervisor && !prev.supervisorId) return prev;
+        return { ...prev, immediateSupervisor: '', supervisorId: null };
+      });
     }
-  }, [supervisors, form.immediateSupervisor, isCampusAdminFiling, currentUser]);
+  }, [assignedSupervisors, supervisorsLoaded, isCampusAdminFiling, isEditingExisting]);
+
+  const noAssignedSupervisor = !isCampusAdminFiling && !isEditingExisting && supervisorsLoaded && assignedSupervisors.length === 0;
+
+  // PDAS office hours check (8:00 AM – 5:00 PM Asia/Manila); refreshed every minute while open
+  const [officeHours, setOfficeHours] = useState(() => checkOfficeHours());
+  useEffect(() => {
+    if (!isOpen) return;
+    setOfficeHours(checkOfficeHours());
+    const id = setInterval(() => setOfficeHours(checkOfficeHours()), 60000);
+    return () => clearInterval(id);
+  }, [isOpen]);
+  const outsideOfficeHours = !isEditingExisting && !officeHours.allowed;
 
   useEffect(() => {
     if (isOpen) {
@@ -292,9 +345,19 @@ export const JobRequestFormOverlay = ({
                 const resolvedName = (parsed.data.requestedBy && parsed.data.requestedBy !== 'Florelyn Etanong')
                   ? parsed.data.requestedBy
                   : (defaultRequester || parsed.data.requestedBy || '');
+                const scannedBase = buildState(initialReq, campusLocations, currentUser);
+                const hasScannedLocation = Boolean(initialReq?.qrCodeRef || (initialReq?.building && initialReq?.room));
                 setForm({
-                  ...buildState(initialReq, campusLocations, currentUser),
+                  ...scannedBase,
                   ...parsed.data,
+                  ...(hasScannedLocation ? {
+                    building: scannedBase.building,
+                    floor: scannedBase.floor,
+                    room: scannedBase.room,
+                    location: scannedBase.location,
+                    qrCodeRef: scannedBase.qrCodeRef,
+                    locationId: scannedBase.locationId,
+                  } : {}),
                   requestedBy: resolvedName,
                   scopeOfWorks: { ...blankScope(), ...(parsed.data.scopeOfWorks || {}) }
                 });
@@ -395,6 +458,11 @@ export const JobRequestFormOverlay = ({
 
   const missingRequired = () => {
     const next = {};
+    if (noAssignedSupervisor) {
+      next.immediateSupervisor = 'No Immediate Supervisor is assigned to your account. Please ask the Super Administrator to assign one first.';
+    } else if (!isCampusAdminFiling && !isEditingExisting && assignedSupervisors.length > 1 && !form.supervisorId) {
+      next.immediateSupervisor = 'Select one of your assigned Immediate Supervisors.';
+    }
     if (!form.building && !form.location.trim()) {
       next.location = 'Choose a location first — pick it from the lists or type it below.';
     }
@@ -411,51 +479,14 @@ export const JobRequestFormOverlay = ({
     return Object.keys(next).length > 0;
   };
 
-  const handlePhotoSelect = (file) => {
-    if (!file) return;
-    setErrors(prev => {
-      const next = { ...prev };
-      delete next.photo;
-      return next;
-    });
-    if (!file.type.startsWith('image/')) {
-      setErrors(prev => ({ ...prev, photo: 'Only image files (JPG, PNG) are accepted.' }));
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      setErrors(prev => ({ ...prev, photo: 'Photo must be 8 MB or smaller.' }));
-      return;
-    }
-    setPhotoName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const maxDim = 1024;
-          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          setPhotoPreview(canvas.toDataURL('image/jpeg', 0.7));
-        } catch {
-          setPhotoPreview(reader.result);
-        }
-      };
-      img.onerror = () => setPhotoPreview(reader.result);
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  // Step 1 → Step 2: only show the document once the fields are filed in.
-  const handleReview = () => {
-    if (missingRequired()) return;
-    setView('review');
-  };
-
   const promptSubmitApproval = (printAfter = false) => {
+    const liveOfficeCheck = checkOfficeHours();
+    setOfficeHours(liveOfficeCheck);
+    if (!isEditingExisting && !liveOfficeCheck.allowed) {
+      if (toast) toast(liveOfficeCheck.reason, 'error');
+      setView('form');
+      return;
+    }
     if (missingRequired()) {
       setView('form');
       return;
@@ -476,7 +507,7 @@ export const JobRequestFormOverlay = ({
     ? (form.scopeOfWorks[scopeKey]?.description?.trim() || autoTitle)
     : autoTitle);
 
-  const handleSave = (printAfter = false, isDraft = false) => {
+  const handleSave = async (printAfter = false, isDraft = false) => {
     // Double-submit guard: ignore rapid repeat clicks while a save is in flight.
     if (saveLock.current) return;
 
@@ -491,6 +522,7 @@ export const JobRequestFormOverlay = ({
       qrCodeRef: form.qrCodeRef || '',
       locationId: form.locationId ?? null,
       immediateSupervisor: form.immediateSupervisor.trim(),
+      supervisorId: form.supervisorId ?? null,
       contactNumber: form.contactNumber.trim(),
       title: autoTitle,
       category: form.category,
@@ -516,17 +548,16 @@ export const JobRequestFormOverlay = ({
     saveLock.current = true;
     setSaving(true);
     try {
-      if (printAfter && onSaveAndPrint) onSaveAndPrint(payload);
-      else if (onSave) onSave(payload);
+      const result = printAfter && onSaveAndPrint
+        ? await onSaveAndPrint(payload)
+        : (onSave ? await onSave(payload) : null);
+
+      if (!result) return;
 
       if (!isDraft) {
         clearDraft();
-      }
-
-      if (toast) {
-        if (isDraft) toast('Job request saved as draft.', 'info');
-        else if (isCampusAdminFiling) toast('Request filed and automatically approved! Forwarded to System Admin for assignment.', 'success');
-        else toast('Job request submitted and electronically signed!', 'success');
+      } else if (toast) {
+        toast('Job request saved as draft.', 'info');
       }
     } finally {
       saveLock.current = false;
@@ -535,7 +566,7 @@ export const JobRequestFormOverlay = ({
   };
 
   const resolvedTracking = initialReq?.controlNo || initialReq?.ticket_no || initialReq?.officialTrackingNo || (initialReq?.id && (String(initialReq.id).startsWith('JR-') || String(initialReq.id).startsWith('TRK-')) ? initialReq.id : null);
-  const trackingLabel = resolvedTracking || 'PENDING, issued when the work order is assigned';
+  const trackingLabel = resolvedTracking || 'Assigned after approval';
 
   // Official document, generated from the filed-in fields for Step 2 review.
   
@@ -594,18 +625,17 @@ export const JobRequestFormOverlay = ({
           <div className="jr-form-footer-actions">
             <button
               type="button"
-              className="jr-footer-draft"
-              onClick={() => handleSave(false, true)}
-              disabled={saving}
-            >
-              {saving ? <Spinner size={14} color="#475569" /> : null}
-              <span>Save draft</span>
-            </button>
-            <button
-              type="button"
               className="jr-footer-submit"
               onClick={() => promptSubmitApproval(false)}
-              disabled={saving}
+              disabled={saving || noAssignedSupervisor || outsideOfficeHours}
+              title={
+                outsideOfficeHours
+                  ? officeHours.reason
+                  : (noAssignedSupervisor
+                      ? 'You cannot submit a request until the Super Administrator assigns an Immediate Supervisor to your account.'
+                      : undefined)
+              }
+              style={(noAssignedSupervisor || outsideOfficeHours) ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
             >
               {saving ? <Spinner size={14} color="#ffffff" /> : null}
               <span>Submit request</span>
@@ -652,6 +682,29 @@ export const JobRequestFormOverlay = ({
 
         {view === 'form' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {outsideOfficeHours && (
+              <div
+                role="alert"
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '10px',
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  background: '#fff7ed',
+                  border: '1px solid #fdba74',
+                  color: '#9a3412',
+                  fontSize: '13px',
+                  lineHeight: 1.5
+                }}
+              >
+                <AlertTriangle size={18} color="#c2410c" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>PDAS Office Closed (After Hours):</strong> {officeHours.reason}{' '}
+                  <span>You can still fill out this form — your draft is saved automatically in this browser so it is ready to submit on the next office day.</span>
+                </div>
+              </div>
+            )}
             {Object.keys(errors).length > 0 && (
               <div role="alert" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '12px 14px' }}>
                 <AlertCircle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '1px' }} />
@@ -664,7 +717,7 @@ export const JobRequestFormOverlay = ({
               </div>
             )}
 
-            {/* Campus Admin self-approval banner */}
+            {/* Campus Administrator self-approval banner */}
             {isCampusAdminFiling && (
               <div style={{
                 display: 'flex', gap: '10px', alignItems: 'flex-start',
@@ -673,9 +726,7 @@ export const JobRequestFormOverlay = ({
               }}>
                 <AlertTriangle size={18} color="#15803d" style={{ flexShrink: 0, marginTop: '1px' }} />
                 <div style={{ fontSize: '13px', color: '#166534', lineHeight: 1.55, minWidth: 0 }}>
-                  <strong>Campus Administrator Self-Filed Request</strong><br />
-                  As Campus Administrator, you will act as <em>Requester</em>, <em>Immediate Supervisor</em>, and <em>Approver</em> for this request.
-                  It will be stamped <strong>Approved</strong> immediately and forwarded directly to the <strong>System Administrator</strong> for technician assignment — no further approval steps required.
+                  <strong>Auto-Approved Request:</strong> As Campus Administrator, this request is automatically approved and sent directly to PDAS for technician assignment.
                 </div>
               </div>
             )}
@@ -699,7 +750,7 @@ export const JobRequestFormOverlay = ({
                 <span>Requester &amp; supervisory endorsement</span>
               </div>
               <div className="jr-meta-grid">
-                <FormField label="Tracking number" htmlFor="jr-tracking" style={{ marginBottom: 0 }}>
+                <FormField label="Tracking No." htmlFor="jr-tracking" style={{ marginBottom: 0 }}>
                   <TextInput id="jr-tracking" value={trackingLabel} disabled style={{ background: 'var(--bg-sunken)', color: resolvedTracking ? '#001f9c' : '#64748b', fontWeight: resolvedTracking ? '700' : '500' }} />
                 </FormField>
                 <FormField label="Date of request" htmlFor="jr-date" style={{ marginBottom: 0 }}>
@@ -711,7 +762,7 @@ export const JobRequestFormOverlay = ({
                     style={{ background: 'var(--bg-sunken)', color: '#0f172a', fontWeight: '500', cursor: 'default' }}
                   />
                 </FormField>
-                <FormField label="Name of client" htmlFor="jr-client" style={{ marginBottom: 0 }}>
+                <FormField label="Requested by" htmlFor="jr-client" style={{ marginBottom: 0 }}>
                   <TextInput
                     id="jr-client"
                     value={form.requestedBy}
@@ -719,7 +770,7 @@ export const JobRequestFormOverlay = ({
                     style={{ background: 'var(--bg-sunken)', color: '#0f172a', fontWeight: '500', cursor: 'default' }}
                   />
                 </FormField>
-                <FormField label="Office of client" htmlFor="jr-office" style={{ marginBottom: 0 }}>
+                <FormField label="Department / Office" htmlFor="jr-office" style={{ marginBottom: 0 }}>
                   <TextInput
                     id="jr-office"
                     value={form.office}
@@ -729,32 +780,100 @@ export const JobRequestFormOverlay = ({
                 </FormField>
               </div>
 
-              <FormField label="Immediate Supervisor" htmlFor="jr-supervisor" style={{ marginBottom: 0 }}>
-                <div className="jr-supervisor-wrap">
-                  <TextInput
+              <FormField
+                label="Immediate Supervisor"
+                required={!isCampusAdminFiling && assignedSupervisors.length > 1}
+                htmlFor="jr-supervisor"
+                error={errors.immediateSupervisor}
+                style={{ marginBottom: 0 }}
+              >
+                {isCampusAdminFiling ? (
+                  <div className="jr-supervisor-wrap">
+                    <TextInput
+                      id="jr-supervisor"
+                      value={supQuery || 'Campus Administrator'}
+                      disabled
+                      readOnly
+                      style={{ background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: '700' }}
+                    />
+                    <span className="jr-supervisor-badge is-self">
+                      ✓ Self-endorsed
+                    </span>
+                  </div>
+                ) : assignedSupervisors.length > 1 ? (
+                  <SelectInput
                     id="jr-supervisor"
-                    value={
-                      isCampusAdminFiling
-                        ? (supQuery || 'Campus Administrator')
-                        : (form.immediateSupervisor || supQuery || 'Assigned Department Supervisor')
-                    }
-                    disabled
-                    readOnly
-                    style={
-                      isCampusAdminFiling
-                        ? { background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: '700' }
-                        : {
-                            background: 'var(--bg-sunken)',
-                            border: '1px solid var(--border-color)',
-                            color: 'var(--text-main, #0f172a)',
-                            fontWeight: '600'
-                          }
-                    }
-                  />
-                  <span className={`jr-supervisor-badge${isCampusAdminFiling ? ' is-self' : ''}`}>
-                    {isCampusAdminFiling ? '✓ Self-endorsed' : '✓ Assigned Supervisor'}
-                  </span>
-                </div>
+                    value={form.supervisorId ? String(form.supervisorId) : ''}
+                    onChange={(e) => {
+                      const chosen = assignedSupervisors.find(s => String(s.id) === e.target.value);
+                      set({
+                        supervisorId: chosen ? chosen.id : null,
+                        immediateSupervisor: chosen ? chosen.name : '',
+                      });
+                      setSupQuery(chosen ? chosen.name : '');
+                    }}
+                  >
+                    <option value="">Select Immediate Supervisor</option>
+                    {assignedSupervisors.map(s => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name}{s.department ? ` — ${s.department}` : ''}{s.office ? ` (${s.office})` : ''}
+                      </option>
+                    ))}
+                  </SelectInput>
+                ) : assignedSupervisors.length === 1 ? (
+                  <div className="jr-supervisor-wrap">
+                    <TextInput
+                      id="jr-supervisor"
+                      value={form.immediateSupervisor || assignedSupervisors[0].name}
+                      disabled
+                      readOnly
+                      style={{
+                        background: 'var(--bg-sunken)',
+                        border: '1px solid var(--border-color)',
+                        color: 'var(--text-main, #0f172a)',
+                        fontWeight: '600'
+                      }}
+                    />
+                    <span className="jr-supervisor-badge">
+                      ✓ Assigned Supervisor
+                    </span>
+                  </div>
+                ) : (
+                  <div>
+                    <TextInput
+                      id="jr-supervisor"
+                      value=""
+                      placeholder="No Immediate Supervisor assigned"
+                      disabled
+                      readOnly
+                      style={{
+                        background: 'var(--bg-sunken)',
+                        border: '1px solid #fca5a5',
+                        color: '#94a3b8'
+                      }}
+                    />
+                    {supervisorsLoaded && (
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '8px',
+                        marginTop: '8px',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        background: '#fff7ed',
+                        border: '1px solid #fed7aa',
+                        color: '#9a3412',
+                        fontSize: '12.5px',
+                        lineHeight: 1.45
+                      }}>
+                        <AlertTriangle size={16} color="#c2410c" style={{ flexShrink: 0, marginTop: '1px' }} />
+                        <span>
+                          <strong>Immediate Supervisor Required:</strong> You cannot submit a job request yet. Please contact the <strong>Super Administrator</strong> to assign an Immediate Supervisor to your account first.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </FormField>
             </div>
 
@@ -790,7 +909,7 @@ export const JobRequestFormOverlay = ({
                 }}>
                   <AlertTriangle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
                   <div style={{ fontSize: '13px', color: '#881337', lineHeight: 1.5, minWidth: 0 }}>
-                    <strong style={{ color: '#991b1b' }}>High Priority Flagged:</strong> This request will be highlighted in red and prioritized at the top of the queue for expedited administrative review and technician dispatch. Complete all standard fields below in full.
+                    <strong style={{ color: '#991b1b' }}>High Priority:</strong> This request is reviewed first. For active electrical, water, or structural hazards, alert campus security right away.
                   </div>
                 </div>
               )}
@@ -844,7 +963,7 @@ export const JobRequestFormOverlay = ({
                           type="text"
                           placeholder="Describe the other service needed..."
                           value={data.otherServicesText || ''}
-                          onChange={e => setScopeField(activeSec.key, 'otherServicesText', e.target.value)}
+                          onChange={e => setScopeField(activeSec.key, 'otherServicesText', capitalizeFirstLetter(e.target.value))}
                           style={inputStyle}
                         />
                       </div>
@@ -858,7 +977,7 @@ export const JobRequestFormOverlay = ({
                     <textarea
                       value={data.description || ''}
                       onChange={e => {
-                        const text = e.target.value;
+                        const text = capitalizeFirstLetter(e.target.value);
                         if (countWords(text) > DESCRIPTION_WORD_LIMIT) {
                           setScopeField(activeSec.key, 'description', clampWords(text, DESCRIPTION_WORD_LIMIT));
                         } else {
@@ -902,7 +1021,7 @@ export const JobRequestFormOverlay = ({
                 ) : (
                   <label className="jr-photo-trigger">
                     <ImagePlus size={18} style={{ flexShrink: 0 }} />
-                    <span>Upload photo / area attachment</span>
+                    <span>Upload a photo (optional)</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -949,7 +1068,7 @@ export const JobRequestFormOverlay = ({
                   <div className="jr-action-subgrid">
                     <label className="jr-action-check-label"><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.detailedPlan} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, detailedPlan: e.target.checked } } }))} style={checkStyle} /> <span>Detailed Plan</span></label>
                     <label className="jr-action-check-label"><input type="checkbox" checked={form.actionTaken.endorsedDesignTeam.powBoq} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, powBoq: e.target.checked } } }))} style={checkStyle} /> <span>POW &amp; BOQ</span></label>
-                    <input placeholder="Received by" value={form.actionTaken.endorsedDesignTeam.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, receivedBy: e.target.value } } }))} style={inputStyle} />
+                    <input placeholder="Received by" value={form.actionTaken.endorsedDesignTeam.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, receivedBy: capitalizeWords(e.target.value) } } }))} style={inputStyle} />
                     <input type="date" value={form.actionTaken.endorsedDesignTeam.date ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedDesignTeam: { ...p.actionTaken.endorsedDesignTeam, date: e.target.value } } }))} style={inputStyle} />
                   </div>
                 )}
@@ -972,7 +1091,7 @@ export const JobRequestFormOverlay = ({
                 </label>
                 {form.actionTaken.endorsedGSMHead.checked && (
                   <div className="jr-action-subgrid">
-                    <input placeholder="Received by" value={form.actionTaken.endorsedGSMHead.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedGSMHead: { ...p.actionTaken.endorsedGSMHead, receivedBy: e.target.value } } }))} style={inputStyle} />
+                    <input placeholder="Received by" value={form.actionTaken.endorsedGSMHead.receivedBy ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedGSMHead: { ...p.actionTaken.endorsedGSMHead, receivedBy: capitalizeWords(e.target.value) } } }))} style={inputStyle} />
                     <input type="date" value={form.actionTaken.endorsedGSMHead.date ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, endorsedGSMHead: { ...p.actionTaken.endorsedGSMHead, date: e.target.value } } }))} style={inputStyle} />
                   </div>
                 )}
@@ -995,8 +1114,8 @@ export const JobRequestFormOverlay = ({
                 </label>
                 {form.actionTaken.returnedToClient.checked && (
                   <div className="jr-action-subgrid jr-action-subgrid--single">
-                    <input placeholder="Reason" value={form.actionTaken.returnedToClient.reason ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, reason: e.target.value } } }))} style={inputStyle} />
-                    <input placeholder="Remarks" value={form.actionTaken.returnedToClient.remarks ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, remarks: e.target.value } } }))} style={inputStyle} />
+                    <input placeholder="Reason" value={form.actionTaken.returnedToClient.reason ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, reason: capitalizeFirstLetter(e.target.value) } } }))} style={inputStyle} />
+                    <input placeholder="Remarks" value={form.actionTaken.returnedToClient.remarks ?? ''} onChange={e => setForm(p => ({ ...p, actionTaken: { ...p.actionTaken, returnedToClient: { ...p.actionTaken.returnedToClient, remarks: capitalizeFirstLetter(e.target.value) } } }))} style={inputStyle} />
                   </div>
                 )}
               </div>
@@ -1030,44 +1149,24 @@ export const JobRequestFormOverlay = ({
         }}
       >
         <div className="jr-confirm-dialog">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-            <div style={{
-              width: '44px', height: '44px', borderRadius: '12px',
-              background: isCampusAdminFiling ? '#f0fdf4' : '#eff6ff',
-              color: isCampusAdminFiling ? '#15803d' : '#001f9c',
-              display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
-            }}>
-              <AlertTriangle size={22} />
-            </div>
-            <div>
-              <div id="confirm-submit-title" style={{ fontSize: '16px', fontWeight: '800', color: '#0f172a' }}>
-                {isCampusAdminFiling ? 'Submit & Auto-Approve Request?' : 'Submit & Approve Request?'}
-              </div>
-              <div style={{ fontSize: '13px', color: '#64748b', marginTop: '2px' }}>
-                {isCampusAdminFiling
-                  ? 'As Campus Administrator, you will self-endorse and self-approve this request.'
-                  : 'This is your electronic approval stamp as the requester.'}
-              </div>
-            </div>
-          </div>
-          <div style={{
-            background: isCampusAdminFiling ? '#f0fdf4' : '#eff6ff',
-            border: `1px solid ${isCampusAdminFiling ? '#86efac' : '#bfdbfe'}`,
-            borderRadius: '10px',
-            padding: '14px 16px', marginBottom: '20px', fontSize: '13px',
-            color: isCampusAdminFiling ? '#166534' : '#1e3a8a', lineHeight: 1.6
-          }}>
+          <div style={{ marginBottom: '18px', fontSize: '13.5px', color: '#334155', lineHeight: 1.6 }}>
             {isCampusAdminFiling ? (
               <>
-                <strong>This request will be automatically approved.</strong><br />
-                As Campus Administrator, you act as the <em>Requester</em>, <em>Immediate Supervisor</em>, and <em>Approver</em>.
-                The request will be stamped <strong>Approved</strong> immediately and forwarded to the <strong>System Administrator</strong> for technician assignment — no further approval steps required.
+                <div id="confirm-submit-title" style={{ fontWeight: '700', color: '#0f172a', marginBottom: '6px' }}>
+                  Submit &amp; Auto-Approve Request?
+                </div>
+                <div style={{ color: '#475569' }}>
+                  As Campus Administrator, this request will be automatically approved and sent directly to PDAS for technician assignment.
+                </div>
               </>
             ) : (
               <>
-                <strong>Are you sure you want to submit and approve this request?</strong><br />
-                By clicking <em>Submit &amp; Approve</em>, your name and timestamp will be electronically stamped
-                on the QF-PDAS-DC-01 form and the request will be routed to your Immediate Supervisor for review.
+                <div id="confirm-submit-title" style={{ fontWeight: '700', color: '#0f172a', marginBottom: '6px' }}>
+                  Submit and Sign Request?
+                </div>
+                <div style={{ color: '#475569' }}>
+                  Your name and timestamp will be signed on the QF-PDAS-DC-01 form and sent to your Immediate Supervisor for review.
+                </div>
               </>
             )}
           </div>
@@ -1075,24 +1174,21 @@ export const JobRequestFormOverlay = ({
             <button
               type="button"
               className="btn btn-secondary"
-              style={{ padding: '10px 18px', fontSize: '14px' }}
-              onClick={() => {
-                setShowConfirmSubmit(false);
-                handleSave(false, true);
-              }}
+              style={{ padding: '9px 22px', fontSize: '14px', minWidth: '92px' }}
+              onClick={() => setShowConfirmSubmit(false)}
             >
-              <Save size={15} /> No, Save as Draft
+              Cancel
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              style={{ padding: '10px 22px', fontSize: '14.5px', fontWeight: '800', background: isCampusAdminFiling ? '#15803d' : '#001f9c' }}
+              style={{ padding: '9px 24px', fontSize: '14px', fontWeight: '700', minWidth: '92px', background: isCampusAdminFiling ? '#15803d' : '#001f9c' }}
               onClick={() => {
                 setShowConfirmSubmit(false);
                 handleSave(pendingPrintAfter, false);
               }}
             >
-              <Stamp size={15} /> {isCampusAdminFiling ? 'Yes, Submit & Auto-Approve' : 'Yes, Submit & Approve'}
+              Submit Request
             </button>
           </div>
         </div>

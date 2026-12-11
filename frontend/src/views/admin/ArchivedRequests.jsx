@@ -2,12 +2,11 @@ import React, { useMemo, useState, useRef, useEffect } from 'react';
 import {
   Archive,
   Bell,
+  Building2,
   CheckCircle2,
+  CheckSquare,
   FileText,
-  Printer,
   RotateCcw,
-  Search,
-  Trash2,
   UserCheck,
   Users,
   X,
@@ -17,11 +16,27 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../components/ui/Toast';
 import { StatusBadge, CategoryPill, UrgencyBadge } from '../../components/common/StatusBadge';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { SelectionActionBar } from '../../components/common/SelectionActionBar';
 import { Modal } from '../../components/common/Modal';
+import { PageHeader } from '../../components/common/PageHeader';
 import { JobRequestPrintSheet } from '../../components/common/JobRequestPrintSheet';
 import { PrintPortal } from '../../components/common/PrintPortal';
-import { printDocument } from '../../utils/print';
+import { PrintActionControls } from '../../components/common/PrintActionControls';
 import { formatTicketDate } from '../../components/common/TimeGreeting';
+import { TableSkeleton, useDelayedLoading } from '../../components/common/Skeleton';
+import { ListSearchField } from '../../components/common/ListSearchField';
+import { Pagination } from '../../components/ui/Pagination';
+
+const toTimestampMs = (value) => {
+  if (!value) return 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const raw = String(value).trim();
+  if (!raw) return 0;
+  // Normalize MySQL "YYYY-MM-DD HH:MM:SS" to ISO-parseable string
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(' ', 'T') : raw;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? 0 : ms;
+};
 
 const formatArchiveDate = (value) => {
   if (!value) return '—';
@@ -31,59 +46,170 @@ const formatArchiveDate = (value) => {
 };
 
 const sectionButtonStyle = (active) => ({
-  padding: '10px 16px',
-  borderRadius: '9px',
-  border: active ? '1px solid #001f9c' : '1px solid #e2e8f0',
-  background: active ? '#001f9c' : '#ffffff',
-  color: active ? '#ffffff' : '#475569',
-  fontSize: '12.5px',
-  fontWeight: active ? '800' : '600',
+  padding: '10px 14px',
+  border: 'none',
+  borderBottom: active ? '2px solid #001f9c' : '2px solid transparent',
+  background: 'transparent',
+  color: active ? '#001f9c' : '#64748b',
+  fontSize: '13px',
+  fontWeight: active ? '700' : '600',
   cursor: 'pointer',
   display: 'inline-flex',
   alignItems: 'center',
-  gap: '8px',
+  gap: '7px',
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
 });
 
 const countBadgeStyle = (active) => ({
   fontSize: '11px',
   padding: '1px 7px',
   borderRadius: '999px',
-  background: active ? 'rgba(255,255,255,0.22)' : 'var(--bg-sunken)',
-  color: active ? '#ffffff' : '#64748b',
-  fontWeight: '800',
+  background: active ? '#eff6ff' : 'var(--bg-sunken)',
+  color: active ? '#001f9c' : '#64748b',
+  fontWeight: '700',
 });
 
-export const ArchivedRequests = () => {
+export const ArchivedRequests = ({ onBack, backLabel }) => {
   const {
     requisitions,
+    isLoadingRequisitions,
     users,
+    isLoadingUsers,
+    orgUnits = [],
     archivedNotifications,
     archiveRequisition,
     unarchiveRequisition,
     toggleUserStatus,
+    archiveOrgUnit,
+    restoreOrgUnit,
     archiveNotification,
     restoreNotification,
-    deleteNotification,
-    ticketSearch: searchTerm,
+    ticketSearch: globalSearch,
   } = useData();
   const { isSuperAdmin } = useAuth();
   const { toast } = useToast();
 
-  const [activeSection, setActiveSection] = useState('requests');
+  // In-section search box (the top Navbar no longer owns a global search bar).
+  const [localSearch, setLocalSearch] = useState('');
+  const searchTerm = localSearch || globalSearch || '';
+
+  const [activeSection, setActiveSection] = useState(() => {
+    try {
+      const saved = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fixit_archive_section') : null;
+      return ['all', 'requests', 'accounts', 'orgUnits', 'notifications'].includes(saved) ? saved : 'all';
+    } catch {
+      return 'all';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('fixit_archive_section', activeSection);
+      }
+    } catch { }
+  }, [activeSection]);
+  const [recordTypeFilter, setRecordTypeFilter] = useState('all');
+  const [isSelectingReqs, setIsSelectingReqs] = useState(false);
+  const [selectedReqIds, setSelectedReqIds] = useState([]);
+  const [isBulkRestoringReqs, setIsBulkRestoringReqs] = useState(false);
+
+  const [isSelectingNotifs, setIsSelectingNotifs] = useState(false);
+  const [selectedNotifIds, setSelectedNotifIds] = useState([]);
+  const [isBulkRestoringNotifs, setIsBulkRestoringNotifs] = useState(false);
+
+  const toggleReqSelection = (id) => {
+    const key = String(id);
+    setSelectedReqIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const toggleNotifSelection = (id) => {
+    const key = String(id);
+    setSelectedNotifIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const handleBulkRestoreRequests = async () => {
+    if (selectedReqIds.length === 0) return;
+    setIsBulkRestoringReqs(true);
+    let restoredCount = 0;
+    try {
+      const ids = [...selectedReqIds];
+      for (const id of ids) {
+        const ok = await unarchiveRequisition(id, { skipUndo: true, silent: true });
+        if (ok) restoredCount += 1;
+      }
+      if (restoredCount > 0) {
+        toast(restoredCount === 1 ? '1 request restored.' : `${restoredCount} requests restored.`, 'success');
+      }
+    } finally {
+      setIsBulkRestoringReqs(false);
+      setIsSelectingReqs(false);
+      setSelectedReqIds([]);
+    }
+  };
+
+  const handleBulkRestoreNotifs = async () => {
+    if (selectedNotifIds.length === 0) return;
+    setIsBulkRestoringNotifs(true);
+    let restoredCount = 0;
+    try {
+      const ids = [...selectedNotifIds];
+      for (const id of ids) {
+        const ok = await restoreNotification(id, { skipUndo: true, silent: true });
+        if (ok) restoredCount += 1;
+      }
+      if (restoredCount > 0) {
+        toast(restoredCount === 1 ? '1 notification restored.' : `${restoredCount} notifications restored.`, 'success');
+      }
+    } finally {
+      setIsBulkRestoringNotifs(false);
+      setIsSelectingNotifs(false);
+      setSelectedNotifIds([]);
+    }
+  };
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [accountSearch, setAccountSearch] = useState('');
-  const [notificationSearch, setNotificationSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  useEffect(() => { setPage(1); }, [activeSection, searchTerm, categoryFilter, statusFilter]);
+
+  const slicePage = (list) => {
+    const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+    const safePage = Math.min(Math.max(page, 1), totalPages);
+    return list.slice((safePage - 1) * pageSize, safePage * pageSize);
+  };
+
+  const renderPager = (list, itemLabel) => {
+    if (!list.length) return null;
+    const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+    const safePage = Math.min(Math.max(page, 1), totalPages);
+    return (
+      <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+        <Pagination
+          page={safePage}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          pageSize={pageSize}
+          onPageSizeChange={(n) => { setPageSize(n); setPage(1); }}
+          total={list.length}
+          itemLabel={itemLabel}
+        />
+      </div>
+    );
+  };
 
   // Detail view state
   const [viewingReq, setViewingReq] = useState(null);
-  const [isPrintOpen, setIsPrintOpen] = useState(false);
+  const [viewingAccount, setViewingAccount] = useState(null);
+  const [viewingArchivedNotif, setViewingArchivedNotif] = useState(null);
 
   // Confirmation targets
   const [restoreRequestTarget, setRestoreRequestTarget] = useState(null);
   const [accountTarget, setAccountTarget] = useState(null);
+  const [restoreOrgUnitTarget, setRestoreOrgUnitTarget] = useState(null);
   const [restoreNotificationTarget, setRestoreNotificationTarget] = useState(null);
-  const [notificationTarget, setNotificationTarget] = useState(null);
 
   // Post-restore Undo banner state
   const [lastRestored, setLastRestored] = useState(null);
@@ -114,6 +240,8 @@ export const ArchivedRequests = () => {
         await archiveRequisition(target.id);
       } else if (target.type === 'account') {
         await toggleUserStatus(target.id);
+      } else if (target.type === 'orgUnit') {
+        await archiveOrgUnit(target.id);
       } else if (target.type === 'notification') {
         await archiveNotification(target.id);
       }
@@ -133,6 +261,11 @@ export const ArchivedRequests = () => {
     [users]
   );
 
+  const archivedOrgUnits = useMemo(
+    () => (orgUnits || []).filter(u => u.isArchived === true),
+    [orgUnits]
+  );
+
   const filteredRequests = useMemo(() => {
     const term = String(searchTerm || '').toLowerCase();
     return archivedItems.filter(r => {
@@ -144,11 +277,17 @@ export const ArchivedRequests = () => {
       const matchesCat = categoryFilter === 'all' || r.category === categoryFilter;
       const matchesStatus = statusFilter === 'all' || r.status === statusFilter;
       return matchesSearch && matchesCat && matchesStatus;
-    }).sort((a, b) => String(b.archivedAt || b.date || '').localeCompare(String(a.archivedAt || a.date || '')));
+    }).sort((a, b) => {
+      const diff =
+        toTimestampMs(b.archivedAt || b.archived_at || b.updatedAt || b.updated_at || b.date) -
+        toTimestampMs(a.archivedAt || a.archived_at || a.updatedAt || a.updated_at || a.date);
+      if (diff !== 0) return diff;
+      return Number(b.id_raw || b.id || 0) - Number(a.id_raw || a.id || 0);
+    });
   }, [archivedItems, searchTerm, categoryFilter, statusFilter]);
 
   const filteredAccounts = useMemo(() => {
-    const term = accountSearch.trim().toLowerCase();
+    const term = String(searchTerm || '').trim().toLowerCase();
     return archivedAccounts.filter(u => {
       if (!term) return true;
       const haystack = [
@@ -162,16 +301,100 @@ export const ArchivedRequests = () => {
         u.office,
       ].filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(term);
-    }).sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
-  }, [archivedAccounts, accountSearch]);
+    }).sort((a, b) => {
+      const diff =
+        toTimestampMs(b.updatedAt || b.updated_at || b.createdAt || b.created_at) -
+        toTimestampMs(a.updatedAt || a.updated_at || a.createdAt || a.created_at);
+      if (diff !== 0) return diff;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }, [archivedAccounts, searchTerm]);
 
   const filteredArchivedNotifications = useMemo(() => {
-    const term = notificationSearch.trim().toLowerCase();
+    const term = String(searchTerm || '').trim().toLowerCase();
     return archivedNotifications.filter(n => {
       if (!term) return true;
       return `${n.title || ''} ${n.text || ''} ${n.link || ''}`.toLowerCase().includes(term);
+    }).sort((a, b) => {
+      const diff =
+        toTimestampMs(b.archivedAt || b.archived_at || b.createdAt || b.created_at) -
+        toTimestampMs(a.archivedAt || a.archived_at || a.createdAt || a.created_at);
+      if (diff !== 0) return diff;
+      return Number(b.id || 0) - Number(a.id || 0);
     });
-  }, [archivedNotifications, notificationSearch]);
+  }, [archivedNotifications, searchTerm]);
+
+  const filteredOrgUnits = useMemo(() => {
+    const term = String(searchTerm || '').trim().toLowerCase();
+    return archivedOrgUnits.filter(u => {
+      if (!term) return true;
+      return `${u.name || ''} ${u.type || ''} ${u.supervisorName || ''}`.toLowerCase().includes(term);
+    }).sort((a, b) => {
+      const diff =
+        toTimestampMs(b.archivedAt || b.updatedAt || b.createdAt) -
+        toTimestampMs(a.archivedAt || a.updatedAt || a.createdAt);
+      if (diff !== 0) return diff;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }, [archivedOrgUnits, searchTerm]);
+
+  const allArchivedRecords = useMemo(() => {
+    const term = String(searchTerm || '').trim().toLowerCase();
+    const combined = [
+      ...archivedItems.map(r => ({
+        kind: 'request',
+        key: `req-${r.id}`,
+        id: r.id,
+        title: r.controlNo || r.id,
+        subtitle: r.title || r.location || 'Facility Request',
+        meta: r.requestedBy ? `${r.requestedBy} · ${r.category || 'Request'}` : (r.category || 'Request'),
+        archivedAt: r.archivedAt || r.archived_at || r.updatedAt || r.updated_at || r.date,
+        raw: r,
+      })),
+      ...archivedAccounts.map(u => ({
+        kind: 'account',
+        key: `usr-${u.id}`,
+        id: u.id,
+        title: u.name || u.email,
+        subtitle: u.email,
+        meta: `${u.roleTitle || u.role || 'Personnel'}${u.department || u.office ? ` · ${u.department || u.office}` : ''}`,
+        archivedAt: u.updatedAt || u.updated_at || u.createdAt || u.created_at,
+        raw: u,
+      })),
+      ...archivedOrgUnits.map(o => ({
+        kind: 'orgUnit',
+        key: `org-${o.id}`,
+        id: o.id,
+        title: o.name,
+        subtitle: o.type === 'department' ? 'Academic Department' : 'Campus Office',
+        meta: o.supervisorName ? `Head: ${o.supervisorName}` : 'No assigned head',
+        archivedAt: o.archivedAt || o.updatedAt || o.createdAt,
+        raw: o,
+      })),
+      ...archivedNotifications.map(n => ({
+        kind: 'notification',
+        key: `notif-${n.id}`,
+        id: n.id,
+        title: n.title || 'Notification',
+        subtitle: n.text || '',
+        meta: 'Inbox Alert',
+        archivedAt: n.archivedAt || n.archived_at || n.createdAt || n.created_at || n.time,
+        raw: n,
+      })),
+    ];
+
+    return combined
+      .filter(item => {
+        if (recordTypeFilter !== 'all' && item.kind !== recordTypeFilter) return false;
+        if (!term) return true;
+        return `${item.title} ${item.subtitle} ${item.meta} ${item.kind}`.toLowerCase().includes(term);
+      })
+      .sort((a, b) => {
+        const diff = toTimestampMs(b.archivedAt) - toTimestampMs(a.archivedAt);
+        if (diff !== 0) return diff;
+        return Number(b.id || 0) - Number(a.id || 0);
+      });
+  }, [archivedItems, archivedAccounts, archivedOrgUnits, archivedNotifications, recordTypeFilter, searchTerm]);
 
   const handleConfirmRestoreRequest = async () => {
     if (!restoreRequestTarget) return;
@@ -233,38 +456,74 @@ export const ArchivedRequests = () => {
     });
   };
 
+  const handleConfirmRestoreOrgUnit = async () => {
+    if (!restoreOrgUnitTarget) return;
+    const unit = restoreOrgUnitTarget;
+    setRestoreOrgUnitTarget(null);
+    try {
+      await restoreOrgUnit(unit.id);
+      const undoEntry = {
+        type: 'orgUnit',
+        id: unit.id,
+        label: `${unit.name} restored to active ${unit.type === 'department' ? 'Departments' : 'Offices'}.`,
+      };
+      showUndoBanner(undoEntry);
+      toast(`Restored ${unit.name}.`, 'success', {
+        actionLabel: 'Undo',
+        onAction: () => handleUndoRestore(undoEntry),
+      });
+    } catch (err) {
+      toast(err?.message || 'Could not restore this unit.', 'error');
+    }
+  };
+
+  const totalArchivedCount =
+    archivedItems.length + archivedAccounts.length + archivedOrgUnits.length + archivedNotifications.length;
+
   const tabs = [
+    { id: 'all', label: 'All Records', icon: Archive, count: totalArchivedCount },
     { id: 'requests', label: 'Request Records', icon: FileText, count: archivedItems.length },
     { id: 'accounts', label: 'Personnel Accounts', icon: Users, count: archivedAccounts.length },
+    { id: 'offices', label: 'Offices & Departments', icon: Building2, count: archivedOrgUnits.length },
     { id: 'notifications', label: 'My Notifications', icon: Bell, count: archivedNotifications.length },
   ];
 
+  const showArchiveSkeleton = useDelayedLoading(
+    (Boolean(isLoadingRequisitions) && requisitions.length === 0) ||
+    (Boolean(isLoadingUsers) && users.length === 0)
+  );
+
+  if (showArchiveSkeleton) {
+    return (
+      <div className="content-card" style={{ padding: '20px' }}>
+        <TableSkeleton rows={6} cols={5} />
+      </div>
+    );
+  }
+
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Archive Center</h1>
-          <p className="page-subtitle">
-            One organized repository for archived request records, personnel accounts, and notifications.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        breadcrumbs={['Management', 'Archives']}
+        title="Archives"
+        description="Archived requests, deactivated accounts, offices, and notifications"
+        onBack={onBack}
+        backLabel={backLabel}
+      />
 
       {/* Archive sections */}
       <div
-        className="content-card"
+        role="tablist"
+        aria-label="Archive sections"
         style={{
-          padding: '12px',
-          marginBottom: '16px',
           display: 'flex',
-          gap: '8px',
-          flexWrap: 'wrap',
-          alignItems: 'center',
+          gap: '4px',
+          borderBottom: '1px solid var(--border-subtle, #e2e8f0)',
+          marginBottom: '16px',
+          overflowX: 'auto',
+          flexWrap: 'nowrap',
         }}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginRight: '4px' }}>
-          <Archive size={14} /> Archived
-        </span>
         {tabs.map(tab => {
           const Icon = tab.icon;
           const isActive = activeSection === tab.id;
@@ -272,16 +531,28 @@ export const ArchivedRequests = () => {
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => setActiveSection(tab.id)}
               style={sectionButtonStyle(isActive)}
-              aria-pressed={isActive}
             >
               <Icon size={14} />
-              {tab.label}
+              <span>{tab.label}</span>
               <span style={countBadgeStyle(isActive)}>{tab.count}</span>
             </button>
           );
         })}
+      </div>
+
+      {/* Search across whichever archive section is active */}
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginBottom: '16px' }}>
+        <ListSearchField
+          value={localSearch}
+          onChange={setLocalSearch}
+          placeholder="Search tracking no., title, name, location…"
+          ariaLabel="Search archived records"
+          style={{ flex: '1 1 auto', maxWidth: '420px' }}
+        />
       </div>
 
       {/* ── Post-Restore Undo Banner ─────────────────────────────────────── */}
@@ -351,12 +622,160 @@ export const ArchivedRequests = () => {
       )}
 
       {/* ── Archived request records ─────────────────────────────────────── */}
+      {/* ── Unified All Records ────────────────────────────────────────────── */}
+      {activeSection === 'all' && (
+        <>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px', flexWrap: 'wrap' }}>
+            <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+              Showing <strong style={{ color: 'var(--text-primary)' }}>{allArchivedRecords.length}</strong> archived{' '}
+              {allArchivedRecords.length === 1 ? 'record' : 'records'} sorted newest first
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <label
+                htmlFor="archive-all-type-filter"
+                style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)' }}
+              >
+                Record Type:
+              </label>
+              <select
+                id="archive-all-type-filter"
+                className="form-select"
+                value={recordTypeFilter}
+                onChange={(e) => setRecordTypeFilter(e.target.value)}
+                style={{ minWidth: '190px', height: '34px', fontSize: '0.82rem' }}
+              >
+                <option value="all">All Types</option>
+                <option value="request">Request Records</option>
+                <option value="account">Personnel Accounts</option>
+                <option value="orgUnit">Offices &amp; Departments</option>
+                <option value="notification">My Notifications</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="card" style={{ padding: 0, overflow: 'hidden', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
+            {allArchivedRecords.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '56px 24px', color: 'var(--text-muted)' }}>
+                <Archive size={40} style={{ opacity: 0.28, marginBottom: '10px' }} />
+                <p style={{ margin: '0 0 4px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  No archived records found
+                </p>
+                <p style={{ margin: 0, fontSize: '0.84rem' }}>
+                  Archived requests, deactivated personnel accounts, offices, and notifications will appear here.
+                </p>
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                  <thead>
+                    <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+                      <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Type</th>
+                      <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Record / Identifier</th>
+                      <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Details / Status</th>
+                      <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Archived On</th>
+                      <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allArchivedRecords.map((item) => {
+                      const isRequest = item.kind === 'request';
+                      const isAccount = item.kind === 'account';
+                      const isOrgUnit = item.kind === 'orgUnit';
+                      const requiresSuperAdmin = isAccount || isOrgUnit;
+                      const isActionDisabled = requiresSuperAdmin && !isSuperAdmin;
+
+                      const kindMeta = {
+                        request: { label: 'Request', Icon: FileText, bg: 'var(--status-info-bg, rgba(37, 99, 235, 0.1))', color: 'var(--status-info-text, #1d4ed8)' },
+                        account: { label: 'Personnel', Icon: Users, bg: 'var(--status-warning-bg, rgba(217, 119, 6, 0.12))', color: 'var(--status-warning-text, #b45309)' },
+                        orgUnit: { label: 'Office / Dept', Icon: Building2, bg: 'var(--bg-sunken)', color: 'var(--text-primary)' },
+                        notification: { label: 'Notification', Icon: Bell, bg: 'var(--bg-sunken)', color: 'var(--text-muted)' },
+                      }[item.kind];
+
+                      const KindIcon = kindMeta.Icon;
+
+                      const handleRestoreClick = (e) => {
+                        e.stopPropagation();
+                        if (isActionDisabled) return;
+                        if (isRequest) setRestoreRequestTarget(item.raw);
+                        else if (isAccount) setAccountTarget(item.raw);
+                        else if (isOrgUnit) setRestoreOrgUnitTarget(item.raw);
+                        else setRestoreNotificationTarget(item.raw);
+                      };
+
+                      return (
+                        <tr
+                          key={item.key}
+                          onClick={() => isRequest && setViewingReq(item.raw)}
+                          style={{
+                            borderBottom: '1px solid var(--border-subtle)',
+                            background: 'var(--bg-card)',
+                            cursor: isRequest ? 'pointer' : 'default',
+                          }}
+                        >
+                          <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '3px 9px',
+                                borderRadius: '999px',
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                background: kindMeta.bg,
+                                color: kindMeta.color,
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                            >
+                              <KindIcon size={12} />
+                              {kindMeta.label}
+                            </span>
+                          </td>
+                          <td style={{ padding: '12px 16px' }}>
+                            <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{item.title}</div>
+                            {item.subtitle && (
+                              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '2px' }}>{item.subtitle}</div>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px 16px' }}>
+                            {isRequest ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <StatusBadge status={item.raw.status} />
+                                {item.raw.category && <CategoryPill category={item.raw.category} />}
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{item.meta}</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                            {formatArchiveDate(item.archivedAt)}
+                          </td>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={isActionDisabled}
+                              onClick={handleRestoreClick}
+                              title={isActionDisabled ? 'Only Super Admin can restore this record' : 'Restore'}
+                            >
+                              <RotateCcw size={13} />
+                              {isAccount ? 'Reactivate' : 'Restore'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
       {activeSection === 'requests' && (
         <>
           <div className="filter-bar">
-            <span style={{ fontSize: '12.5px', color: '#64748b' }}>
-              Search from the top navbar to filter this archive. Click any row to open its read-only record.
-            </span>
             <select
               className="select-filter"
               value={categoryFilter}
@@ -370,7 +789,6 @@ export const ArchivedRequests = () => {
               <option value="Water/Sanitary">Water/Sanitary</option>
               <option value="Air Conditioning">Air Conditioning</option>
               <option value="Safety & Compliance">Safety &amp; Compliance</option>
-              <option value="Urgent Hazard">Urgent Hazard</option>
             </select>
 
             <select
@@ -386,37 +804,87 @@ export const ArchivedRequests = () => {
               <option value="Completed">Completed</option>
               <option value="Rejected">Rejected</option>
             </select>
+
+            {!isSelectingReqs && filteredRequests.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => { setIsSelectingReqs(true); setSelectedReqIds([]); }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <CheckSquare size={14} /> Select
+              </button>
+            )}
           </div>
+
+          {isSelectingReqs && (() => {
+            const visibleKeys = filteredRequests.map((r) => String(r.id_raw ?? r.id));
+            const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedReqIds.includes(k));
+            return (
+              <SelectionActionBar
+                selectedCount={selectedReqIds.length}
+                totalVisible={visibleKeys.length}
+                allVisibleSelected={allVisibleSelected}
+                onToggleSelectAll={() => {
+                  if (allVisibleSelected) {
+                    setSelectedReqIds((prev) => prev.filter((k) => !visibleKeys.includes(k)));
+                  } else {
+                    setSelectedReqIds((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+                  }
+                }}
+                onAction={handleBulkRestoreRequests}
+                onCancel={() => { setIsSelectingReqs(false); setSelectedReqIds([]); }}
+                actionLabel="Restore"
+                actionVariant="restore"
+                isBusy={isBulkRestoringReqs}
+              />
+            );
+          })()}
 
           <div className="content-card">
             <div className="table-responsive">
               <table className="data-table data-table-stacked">
                 <thead>
                   <tr>
+                    {isSelectingReqs && <th scope="col" className="selection-checkbox-cell" aria-label="Select archived request" />}
                     <th scope="col">TRACKING NUMBER</th>
                     <th scope="col">WORK TITLE &amp; LOCATION</th>
                     <th scope="col">REQUESTER</th>
                     <th scope="col">CATEGORY</th>
                     <th scope="col">COMPLETION STATUS</th>
                     <th scope="col">ARCHIVED ON</th>
-                    <th scope="col" style={{ textAlign: 'right' }}>ACTION</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredRequests.length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
-                        No archived request records found. Use Archive on a job request or Official Document to move it here.
+                      <td colSpan={isSelectingReqs ? 7 : 6} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
+                        No archived request records found. Use Select → Archive on Job Requests or Official Documents to move items here.
                       </td>
                     </tr>
                   ) : (
-                    filteredRequests.map(req => (
+                    slicePage(filteredRequests).map(req => {
+                      const rowKey = String(req.id_raw ?? req.id);
+                      const isChecked = selectedReqIds.includes(rowKey);
+                      return (
                       <tr
                         key={req.id}
+                        className={isChecked ? 'selection-row-selected' : undefined}
                         style={{ cursor: 'pointer' }}
-                        onClick={() => setViewingReq(req)}
-                        title="Click to view archived request details"
+                        onClick={() => (isSelectingReqs ? toggleReqSelection(rowKey) : setViewingReq(req))}
+                        title={isSelectingReqs ? 'Click to select' : 'Click to view archived request details'}
                       >
+                        {isSelectingReqs && (
+                          <td className="selection-checkbox-cell" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              className="selection-checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleReqSelection(rowKey)}
+                              aria-label={`Select ${req.controlNo || req.id}`}
+                            />
+                          </td>
+                        )}
                         <td data-label="Tracking Number" style={{ fontWeight: '700', color: '#001f9c' }}>{req.controlNo || req.id}</td>
                         <td data-label="Title & Location">
                           <div style={{ fontWeight: '600', color: '#0f172a' }}>{req.title}</div>
@@ -431,23 +899,14 @@ export const ArchivedRequests = () => {
                         <td data-label="Archived On" style={{ color: '#64748b', fontSize: '12.5px' }}>
                           {formatTicketDate(String(req.archivedAt || req.date || '').split(',')[0])}
                         </td>
-                        <td className="stacked-actions" data-label="Action" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={(e) => { e.stopPropagation(); setRestoreRequestTarget(req); }}
-                            title="Restore this request from the archive"
-                          >
-                            <RotateCcw size={13} />
-                            Restore
-                          </button>
-                        </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
+            {renderPager(filteredRequests, 'requests')}
           </div>
         </>
       )}
@@ -458,26 +917,12 @@ export const ArchivedRequests = () => {
           <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <div>
               <div style={{ fontSize: '14px', fontWeight: '800', color: '#0f172a' }}>Archived Personnel Accounts</div>
-              <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                Deactivated accounts are preserved for institutional history and can be reactivated without losing their records.
-              </div>
-            </div>
-            <div style={{ position: 'relative', width: '260px', maxWidth: '100%' }}>
-              <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                className="form-input"
-                value={accountSearch}
-                onChange={(e) => setAccountSearch(e.target.value)}
-                placeholder="Search archived accounts..."
-                style={{ paddingLeft: '30px', height: '34px', fontSize: '12.5px' }}
-              />
             </div>
           </div>
 
           {!isSuperAdmin && archivedAccounts.length > 0 && (
             <div style={{ margin: '14px 20px 0', padding: '10px 12px', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: '12px' }}>
-              Only the System Administrator can reactivate archived personnel accounts.
+              Only the Super Administrator can reactivate archived personnel accounts.
             </div>
           )}
 
@@ -500,8 +945,15 @@ export const ArchivedRequests = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredAccounts.map(user => (
-                    <tr key={user.id}>
+                  slicePage(filteredAccounts).map(user => (
+                    <tr
+                      key={user.id}
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                          setViewingAccount(user);
+                        }
+                      }}
+                    >
                       <td data-label="Personnel">
                         <div style={{ fontWeight: '700', color: '#0f172a' }}>{user.name || user.email}</div>
                         <div style={{ fontSize: '12px', color: '#64748b' }}>{user.email}</div>
@@ -518,13 +970,13 @@ export const ArchivedRequests = () => {
                       <td data-label="Archived On" style={{ fontSize: '12.5px', color: '#64748b' }}>
                         {formatArchiveDate(user.updated_at || user.created_at)}
                       </td>
-                      <td className="stacked-actions" data-label="Action" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <td className="stacked-actions" data-label="Action" style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => setAccountTarget(user)}
                           disabled={!isSuperAdmin}
-                          title={isSuperAdmin ? 'Reactivate this account' : 'Only the System Administrator can reactivate accounts'}
+                          title={isSuperAdmin ? 'Reactivate this account' : 'Only the Super Administrator can reactivate accounts'}
                         >
                           <UserCheck size={13} />
                           Reactivate
@@ -536,6 +988,82 @@ export const ArchivedRequests = () => {
               </tbody>
             </table>
           </div>
+          {renderPager(filteredAccounts, 'accounts')}
+        </div>
+      )}
+
+      {/* ── Archived Offices & Departments ──────────────────────────────── */}
+      {activeSection === 'offices' && (
+        <div className="card" style={{ padding: 0, overflow: 'hidden', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
+          {!isSuperAdmin && (
+            <div style={{
+              padding: '10px 16px',
+              background: 'var(--bg-sunken)',
+              borderBottom: '1px solid var(--border-subtle)',
+              fontSize: '0.8rem',
+              color: 'var(--text-muted)',
+            }}>
+              Only a Super Administrator can restore archived offices or departments.
+            </div>
+          )}
+          {filteredOrgUnits.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '56px 24px', color: 'var(--text-muted)' }}>
+              <Building2 size={40} style={{ opacity: 0.28, marginBottom: '10px' }} />
+              <p style={{ margin: '0 0 4px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                No archived offices or departments
+              </p>
+              <p style={{ margin: 0, fontSize: '0.84rem' }}>
+                Archived campus offices and academic departments will appear here.
+              </p>
+            </div>
+          ) : (
+            <>
+            <div className="table-responsive" style={{ overflowX: 'auto' }}>
+              <table className="data-table data-table-stacked" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                <thead>
+                  <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+                    <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Office / Department</th>
+                    <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Type</th>
+                    <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Assigned Head</th>
+                    <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Archived On</th>
+                    <th style={{ padding: '11px 16px', fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em', textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slicePage(filteredOrgUnits).map((unit) => (
+                    <tr key={unit.id} style={{ borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-card)' }}>
+                      <td data-label="Office / Department" style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {unit.name}
+                      </td>
+                      <td data-label="Type" style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>
+                        {unit.type === 'department' ? 'Academic Department' : 'Campus Office'}
+                      </td>
+                      <td data-label="Assigned Head" style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>
+                        {unit.supervisorName || 'Unassigned'}
+                      </td>
+                      <td data-label="Archived On" style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                        {formatArchiveDate(unit.archivedAt || unit.updatedAt || unit.createdAt)}
+                      </td>
+                      <td className="stacked-actions" data-label="Action" style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={!isSuperAdmin}
+                          onClick={() => setRestoreOrgUnitTarget(unit)}
+                          title={!isSuperAdmin ? 'Only Super Admin can restore offices or departments' : 'Restore office or department'}
+                        >
+                          <RotateCcw size={13} />
+                          Restore
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {renderPager(filteredOrgUnits, 'units')}
+            </>
+          )}
         </div>
       )}
 
@@ -545,42 +1073,92 @@ export const ArchivedRequests = () => {
           <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <div>
               <div style={{ fontSize: '14px', fontWeight: '800', color: '#0f172a' }}>My Archived Notifications</div>
-              <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                Archived alerts stay available here without cluttering your active notification inbox.
-              </div>
             </div>
-            <div style={{ position: 'relative', width: '260px', maxWidth: '100%' }}>
-              <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                className="form-input"
-                value={notificationSearch}
-                onChange={(e) => setNotificationSearch(e.target.value)}
-                placeholder="Search archived notifications..."
-                style={{ paddingLeft: '30px', height: '34px', fontSize: '12.5px' }}
-              />
-            </div>
+            {!isSelectingNotifs && filteredArchivedNotifications.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => { setIsSelectingNotifs(true); setSelectedNotifIds([]); }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <CheckSquare size={14} /> Select
+              </button>
+            )}
           </div>
+
+          {isSelectingNotifs && (() => {
+            const visibleKeys = filteredArchivedNotifications.map((n) => String(n.id));
+            const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedNotifIds.includes(k));
+            return (
+              <div style={{ padding: '12px 16px 0 16px' }}>
+                <SelectionActionBar
+                  selectedCount={selectedNotifIds.length}
+                  totalVisible={visibleKeys.length}
+                  allVisibleSelected={allVisibleSelected}
+                  onToggleSelectAll={() => {
+                    if (allVisibleSelected) {
+                      setSelectedNotifIds((prev) => prev.filter((k) => !visibleKeys.includes(k)));
+                    } else {
+                      setSelectedNotifIds((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+                    }
+                  }}
+                  onAction={handleBulkRestoreNotifs}
+                  onCancel={() => { setIsSelectingNotifs(false); setSelectedNotifIds([]); }}
+                  actionLabel="Restore"
+                  actionVariant="restore"
+                  isBusy={isBulkRestoringNotifs}
+                />
+              </div>
+            );
+          })()}
 
           <div className="table-responsive">
             <table className="data-table data-table-stacked">
               <thead>
                 <tr>
+                  {isSelectingNotifs && <th scope="col" className="selection-checkbox-cell" aria-label="Select archived notification" />}
                   <th scope="col">NOTIFICATION</th>
                   <th scope="col">ARCHIVED ON</th>
-                  <th scope="col" style={{ textAlign: 'right' }}>ACTIONS</th>
+                  <th scope="col" style={{ textAlign: 'right' }}>ACTION</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredArchivedNotifications.length === 0 ? (
                   <tr>
-                    <td colSpan={3} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
-                      No archived notifications found. Use the Archive action in Notifications to move alerts here.
+                    <td colSpan={isSelectingNotifs ? 4 : 3} style={{ textAlign: 'center', padding: '40px', color: '#94a3b8' }}>
+                      No archived notifications found. Use Select → Archive in Notifications to move alerts here.
                     </td>
                   </tr>
                 ) : (
-                  filteredArchivedNotifications.map(notification => (
-                    <tr key={notification.id}>
+                  slicePage(filteredArchivedNotifications).map(notification => {
+                    const rowKey = String(notification.id);
+                    const isChecked = selectedNotifIds.includes(rowKey);
+                    return (
+                    <tr
+                      key={notification.id}
+                      className={isChecked ? 'selection-row-selected' : undefined}
+                      style={{ cursor: isSelectingNotifs ? 'pointer' : undefined }}
+                      onClick={() => {
+                        if (isSelectingNotifs) {
+                          toggleNotifSelection(rowKey);
+                          return;
+                        }
+                        if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                          setViewingArchivedNotif(notification);
+                        }
+                      }}
+                    >
+                      {isSelectingNotifs && (
+                        <td className="selection-checkbox-cell" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            className="selection-checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleNotifSelection(rowKey)}
+                            aria-label={`Select notification ${notification.title || notification.id}`}
+                          />
+                        </td>
+                      )}
                       <td data-label="Notification">
                         <div style={{ fontWeight: '700', color: '#0f172a' }}>{notification.title || 'Notification'}</div>
                         <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '2px', whiteSpace: 'normal' }}>{notification.text}</div>
@@ -588,43 +1166,119 @@ export const ArchivedRequests = () => {
                       <td data-label="Archived On" style={{ fontSize: '12.5px', color: '#64748b', whiteSpace: 'nowrap' }}>
                         {formatArchiveDate(notification.archivedAt || notification.time)}
                       </td>
-                      <td className="stacked-actions" data-label="Actions" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}>
+                      <td className="stacked-actions" data-label="Action" style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                        <div className="table-actions">
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => setRestoreNotificationTarget(notification)}
-                            title="Restore notification to the inbox"
+                            title="Restore notification to inbox"
                           >
                             <RotateCcw size={13} />
                             Restore
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => setNotificationTarget(notification)}
-                            title="Delete notification permanently"
-                            style={{ color: '#b91c1c' }}
-                          >
-                            <Trash2 size={13} />
-                            Delete
-                          </button>
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
+          {renderPager(filteredArchivedNotifications, 'notifications')}
         </div>
+      )}
+
+      {/* ── Mobile Archived Account Detail Modal ── */}
+      {viewingAccount && (
+        <Modal
+          isOpen
+          onClose={() => setViewingAccount(null)}
+          title="Archived Personnel Account"
+          subtitle={`Archived ${formatArchiveDate(viewingAccount.updated_at || viewingAccount.created_at)}`}
+          maxWidth="460px"
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={!isSuperAdmin}
+                onClick={() => {
+                  const target = viewingAccount;
+                  setViewingAccount(null);
+                  setAccountTarget(target);
+                }}
+              >
+                <UserCheck size={13} /> Reactivate
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewingAccount(null)}>
+                Close
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
+            <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--bg-sunken)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontWeight: '800', fontSize: '15px', color: '#0f172a' }}>{viewingAccount.name || viewingAccount.email}</div>
+              <div style={{ fontSize: '12.5px', color: '#64748b', wordBreak: 'break-word', marginTop: '2px' }}>{viewingAccount.email}</div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div>
+                <div style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Role / Position</div>
+                <div style={{ fontWeight: '600', color: '#0f172a', marginTop: '2px' }}>{viewingAccount.roleTitle || viewingAccount.role || 'Personnel'}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Department / Office</div>
+                <div style={{ fontWeight: '600', color: '#0f172a', marginTop: '2px' }}>{viewingAccount.department || viewingAccount.office || '—'}</div>
+              </div>
+            </div>
+            {!isSuperAdmin && (
+              <div style={{ fontSize: '12px', color: '#64748b', padding: '8px 10px', borderRadius: '8px', background: 'var(--bg-sunken)', border: '1px solid var(--border-subtle)' }}>
+                Only the Super Administrator can reactivate archived personnel accounts.
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* ── Mobile Archived Notification Detail Modal ── */}
+      {viewingArchivedNotif && (
+        <Modal
+          isOpen
+          onClose={() => setViewingArchivedNotif(null)}
+          title={viewingArchivedNotif.title || 'Archived Notification'}
+          subtitle={`Archived ${formatArchiveDate(viewingArchivedNotif.archivedAt || viewingArchivedNotif.time)}`}
+          maxWidth="460px"
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  const target = viewingArchivedNotif;
+                  setViewingArchivedNotif(null);
+                  setRestoreNotificationTarget(target);
+                }}
+              >
+                <RotateCcw size={13} /> Restore
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewingArchivedNotif(null)}>
+                Close
+              </button>
+            </>
+          }
+        >
+          <div style={{ fontSize: '13.5px', color: '#1e293b', lineHeight: 1.55, wordBreak: 'break-word', padding: '12px', borderRadius: '10px', background: 'var(--bg-sunken)', border: '1px solid var(--border-subtle)' }}>
+            {viewingArchivedNotif.text || 'No additional notification text.'}
+          </div>
+        </Modal>
       )}
 
       {/* ── Archived Request Detail Modal (read-only) ── */}
       <Modal
         isOpen={Boolean(viewingReq)}
         onClose={() => setViewingReq(null)}
-        onBack={() => setViewingReq(null)}
         title={`Archived Record — ${viewingReq?.controlNo || viewingReq?.id || ''}`}
         maxWidth="900px"
         footer={
@@ -632,22 +1286,12 @@ export const ArchivedRequests = () => {
             <span style={{ fontSize: '12px', color: '#64748b' }}>
               ISAT U Dumangas PDAS — Historical Archive Record
             </span>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setViewingReq(null)}
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => { setIsPrintOpen(true); }}
-              >
-                <Printer size={15} />
-                Print / PDF
-              </button>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <PrintActionControls
+                buttonClassName="btn btn-secondary btn-sm"
+                title={`QF-PDAS-DC-01 — ${viewingReq?.controlNo || viewingReq?.id || 'Archived'}`}
+                filename={`QF-PDAS-DC-01_${viewingReq?.controlNo || viewingReq?.id || 'Archived'}.pdf`}
+              />
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -657,10 +1301,16 @@ export const ArchivedRequests = () => {
                   setRestoreRequestTarget(target);
                 }}
                 title="Restore from archive"
-                style={{ color: '#64748b' }}
               >
-                <RotateCcw size={15} />
-                Restore Record
+                <RotateCcw size={14} />
+                Restore
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setViewingReq(null)}
+              >
+                Close
               </button>
             </div>
           </div>
@@ -668,61 +1318,71 @@ export const ArchivedRequests = () => {
       >
         {viewingReq && (
           <div>
-            {/* Summary header */}
+            {/* Summary header (balanced 4x2 grid) */}
             <div style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
-              gap: '12px',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+              gap: '12px 16px',
               background: 'var(--bg-sunken)',
               borderRadius: '12px',
               padding: '14px 16px',
-              marginBottom: '18px',
-              border: '1px solid #e2e8f0'
+              marginBottom: '16px',
+              border: '1px solid var(--border-subtle, #e2e8f0)'
             }}>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Tracking No.</div>
-                <div style={{ fontSize: '14px', fontWeight: '800', color: '#001f9c' }}>{viewingReq.controlNo || viewingReq.id}</div>
+                <div style={{ fontSize: '14px', fontWeight: '800', color: '#001f9c', marginTop: '2px' }}>{viewingReq.controlNo || viewingReq.id}</div>
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</div>
-                <div style={{ marginTop: '2px' }}><StatusBadge status={viewingReq.status} /></div>
+                <div style={{ marginTop: '3px' }}><StatusBadge status={viewingReq.status} /></div>
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Urgency</div>
-                <div style={{ marginTop: '2px' }}><UrgencyBadge urgency={viewingReq.urgency} /></div>
+                <div style={{ marginTop: '3px' }}><UrgencyBadge urgency={viewingReq.urgency} /></div>
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Category</div>
-                <div style={{ marginTop: '2px' }}><CategoryPill category={viewingReq.category} /></div>
+                <div style={{ marginTop: '3px' }}><CategoryPill category={viewingReq.category} /></div>
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Requester</div>
-                <div style={{ fontSize: '13px', fontWeight: '600', color: '#0f172a' }}>{viewingReq.requestedBy}</div>
-                <div style={{ fontSize: '11px', color: '#64748b' }}>{viewingReq.department}</div>
+                <div style={{ fontSize: '13px', fontWeight: '600', color: '#0f172a', marginTop: '2px' }}>{viewingReq.requestedBy || '—'}</div>
+                {viewingReq.department && <div style={{ fontSize: '11.5px', color: '#64748b' }}>{viewingReq.department}</div>}
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Location</div>
-                <div style={{ fontSize: '13px', color: '#0f172a' }}>{viewingReq.location}</div>
+                <div style={{ fontSize: '13px', color: '#0f172a', marginTop: '2px', overflowWrap: 'anywhere' }}>{viewingReq.location || '—'}</div>
               </div>
               <div>
                 <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Archived On</div>
-                <div style={{ fontSize: '13px', color: '#64748b' }}>
-                  {formatTicketDate(String(viewingReq.archivedAt || viewingReq.date || '').split(',')[0])}
+                <div style={{ fontSize: '13px', color: '#475569', marginTop: '2px' }}>
+                  {formatTicketDate(String(viewingReq.archivedAt || viewingReq.date || '').split(',')[0]) || '—'}
                 </div>
               </div>
-              {viewingReq.assignedTo && (
-                <div>
-                  <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Assigned To</div>
-                  <div style={{ fontSize: '13px', color: '#0f172a' }}>{viewingReq.assignedTo}</div>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Assigned To</div>
+                <div style={{ fontSize: '13px', color: viewingReq.assignedTo ? '#0f172a' : '#64748b', marginTop: '2px' }}>
+                  {viewingReq.assignedTo || 'Unassigned'}
                 </div>
-              )}
+              </div>
             </div>
 
             {/* Description */}
             {viewingReq.description && (
-              <div style={{ marginBottom: '18px', padding: '12px 16px', background: 'var(--bg-sunken)', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)' }}>
-                <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-secondary, #64748b)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>Work Description</div>
-                <div style={{ fontSize: '13.5px', color: 'var(--text-primary, #1e293b)', lineHeight: 1.6 }}>{viewingReq.description}</div>
+              <div style={{ marginBottom: '16px', padding: '12px 16px', background: 'var(--bg-sunken)', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: '700', color: 'var(--text-secondary, #64748b)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>Work Description</div>
+                <div style={{
+                  fontSize: '13.5px',
+                  color: 'var(--text-primary, #1e293b)',
+                  lineHeight: 1.6,
+                  overflowWrap: 'anywhere',
+                  wordBreak: 'break-word',
+                  maxHeight: '140px',
+                  overflowY: 'auto'
+                }}>
+                  {viewingReq.description}
+                </div>
               </div>
             )}
 
@@ -754,7 +1414,7 @@ export const ArchivedRequests = () => {
                   Read-only — Archived Record
                 </span>
               </div>
-              <div style={{ padding: '20px', background: 'var(--bg-sunken)' }}>
+              <div className="jr-preview-sheet-wrap" style={{ padding: '18px', background: 'var(--bg-sunken)', overflowX: 'auto', overflowY: 'auto', maxHeight: '58vh' }}>
                 <JobRequestPrintSheet req={viewingReq} />
               </div>
             </div>
@@ -762,27 +1422,8 @@ export const ArchivedRequests = () => {
         )}
       </Modal>
 
-      {/* Print-only sheet */}
-      <Modal
-        isOpen={isPrintOpen}
-        onClose={() => setIsPrintOpen(false)}
-        onBack={() => setIsPrintOpen(false)}
-        title="Print Official QF-PDAS-DC-01 Form"
-        maxWidth="800px"
-        footer={
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', width: '100%' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setIsPrintOpen(false)}>Close</button>
-            <button type="button" className="btn btn-primary" onClick={() => printDocument()}>
-              <Printer size={15} /> Print / Save PDF
-            </button>
-          </div>
-        }
-      >
-        {viewingReq && <JobRequestPrintSheet req={viewingReq} />}
-      </Modal>
-
       {viewingReq && (
-        <PrintPortal active={isPrintOpen}>
+        <PrintPortal active={Boolean(viewingReq)}>
           <JobRequestPrintSheet req={viewingReq} />
         </PrintPortal>
       )}
@@ -812,6 +1453,18 @@ export const ArchivedRequests = () => {
       />
 
       <ConfirmDialog
+        isOpen={Boolean(restoreOrgUnitTarget)}
+        onClose={() => setRestoreOrgUnitTarget(null)}
+        onConfirm={handleConfirmRestoreOrgUnit}
+        title="Restore Office / Department?"
+        message={restoreOrgUnitTarget
+          ? `Restore "${restoreOrgUnitTarget.name}" so it appears in active campus offices and departments again?`
+          : ''}
+        confirmText="Restore Office"
+        isDanger={false}
+      />
+
+      <ConfirmDialog
         isOpen={Boolean(restoreNotificationTarget)}
         onClose={() => setRestoreNotificationTarget(null)}
         onConfirm={handleConfirmRestoreNotification}
@@ -821,19 +1474,6 @@ export const ArchivedRequests = () => {
           : ''}
         confirmText="Restore Notification"
         isDanger={false}
-      />
-
-      <ConfirmDialog
-        isOpen={Boolean(notificationTarget)}
-        onClose={() => setNotificationTarget(null)}
-        onConfirm={() => {
-          if (notificationTarget) deleteNotification(notificationTarget.id);
-          setNotificationTarget(null);
-        }}
-        title="Delete Archived Notification?"
-        message="This permanently removes the notification from your archive. This action cannot be undone."
-        confirmText="Delete Permanently"
-        isDanger
       />
     </div>
   );

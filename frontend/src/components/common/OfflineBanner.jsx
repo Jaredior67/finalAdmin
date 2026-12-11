@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { WifiOff, X } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../ui/Toast';
 import { flushOutbox, outboxSize, clearOutbox } from '../../utils/outbox';
 
@@ -8,27 +9,29 @@ import { flushOutbox, outboxSize, clearOutbox } from '../../utils/outbox';
  * connection or has pending offline requests in the outbox.
  */
 export function OfflineBanner() {
+  const { currentUser } = useAuth();
+  const ownerUserId = currentUser?.id ?? null;
   const { toast } = useToast();
   const [isOnline, setIsOnline] = useState(
     () => (typeof navigator !== 'undefined' ? navigator.onLine : true)
   );
-  const [pending, setPending] = useState(() => outboxSize());
+  const [pending, setPending] = useState(() => outboxSize(ownerUserId));
   const [dismissed, setDismissed] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const refresh = useCallback(() => setPending(outboxSize()), []);
+  const refresh = useCallback(() => setPending(outboxSize(ownerUserId)), [ownerUserId]);
 
   const drainOutbox = useCallback(async (isAuto = false) => {
-    if (isSyncing) return;
-    const waiting = outboxSize();
+    if (isSyncing || !currentUser) return;
+    const waiting = outboxSize(ownerUserId);
     if (waiting === 0) {
       setPending(0);
       return;
     }
     setIsSyncing(true);
     try {
-      const { sent, duplicates, failed, lastError } = await flushOutbox();
-      const remaining = outboxSize();
+      const { sent, duplicates, failed, lastError } = await flushOutbox({ ownerUserId });
+      const remaining = outboxSize(ownerUserId);
       setPending(remaining);
 
       if (sent > 0 || duplicates > 0) {
@@ -45,15 +48,15 @@ export function OfflineBanner() {
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing, toast]);
+  }, [isSyncing, currentUser, ownerUserId, toast]);
 
-  // Attempt auto-flush when online on mount
+  // Attempt auto-flush when online on mount or user switch
   useEffect(() => {
-    if (typeof navigator !== 'undefined' && navigator.onLine && outboxSize() > 0) {
+    if (typeof navigator !== 'undefined' && navigator.onLine && currentUser && outboxSize(ownerUserId) > 0) {
       drainOutbox(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ownerUserId]);
 
   useEffect(() => {
     const goOnline = () => {
@@ -79,6 +82,7 @@ export function OfflineBanner() {
 
   return (
     <div
+      className="offline-banner"
       role="alert"
       aria-live="assertive"
       style={{
@@ -130,7 +134,7 @@ export function OfflineBanner() {
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+      <div className="offline-banner-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, flexWrap: 'wrap' }}>
         {isOnline && (
           <button
             type="button"
@@ -145,12 +149,11 @@ export function OfflineBanner() {
           <button
             type="button"
             onClick={() => {
-              clearOutbox();
+              clearOutbox(ownerUserId);
               setPending(0);
               toast('Cleared offline queue.', 'info');
             }}
-            className="btn btn-secondary btn-sm"
-            style={{ color: '#b91c1c' }}
+            className="btn btn-danger-outline btn-sm"
           >
             Discard
           </button>

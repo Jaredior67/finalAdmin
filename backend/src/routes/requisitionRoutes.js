@@ -5,20 +5,15 @@ import { auditLog } from '../utils/auditLog.js';
 import { isPrivileged, isTech, canViewTicket, authorizeStatusChange, assertAgainstPolicy, isTerminalStatus } from '../utils/ticketPolicy.js';
 import { wordLimitError, lengthError, lengthErrors, DESCRIPTION_WORD_LIMIT, REMARKS_WORD_LIMIT, VARCHAR_LIMITS } from '../utils/wordLimit.js';
 import { REQUEST_CATEGORIES, REQUEST_STATUSES } from '../scripts/autoSetup.js';
+import { notifyUser, notifyUsers } from '../utils/notificationService.js';
+import { checkOfficeHours } from '../utils/officeHours.js';
 import {
-  emailNewRequest,
-  emailSupervisorEndorsed,
-  emailSupervisorReturned,
-  emailAdminApproved,
-  emailFinalApproved,
-  emailFinalRejected,
-  emailAssigned,
-  emailCompleted,
-  emailUrgentFollowUpRequired,
-  emailUrgentAssignedReminder,
-  emailUrgentOverdueRequester,
-  emailUrgentOverdueSupervisor,
-} from '../utils/emailService.js';
+  checkTechnicianAvailability,
+  parseTimeToMinutes,
+  minutesToTimeSql,
+  formatTime12h,
+  normalizeDateKey,
+} from '../utils/scheduleConflict.js';
 
 const router = Router();
 router.use(verifyToken);
@@ -48,31 +43,14 @@ async function generateTicketNo(conn) {
   return `JR-${year}-${String(last_no).padStart(4, '0')}`;
 }
 
-async function notify(conn, userId, title, message, link = null) {
-  if (!userId) return;
-  await conn.query(
-    'INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)',
-    [userId, title, message, link]
-  );
+async function notify(conn, userId, title, message, link = null, options = {}) {
+  return notifyUser(conn, userId, title, message, link, options);
 }
 
-/* Fan out one notification to a set of recipients in a single statement.
- *
- * The role fan-outs below used to run one INSERT per recipient, inside the
- * caller's transaction and while it held a FOR UPDATE lock on the ticket. Every
- * status change therefore cost 1 + N round trips with the record locked, which
- * is exactly when other writers should be holding the lock for as short a time
- * as possible. One multi-row INSERT is one round trip regardless of how many
- * people are notified. */
-async function notifyMany(conn, userIds, title, message, link = null) {
-  const unique = [...new Set(userIds.filter(Boolean))];
-  if (unique.length === 0) return;
-  const placeholders = unique.map(() => '(?, ?, ?, ?)').join(', ');
-  const values = unique.flatMap((id) => [id, title, message, link]);
-  await conn.query(
-    `INSERT INTO notifications (user_id, title, message, link) VALUES ${placeholders}`,
-    values
-  );
+/* Fan out one notification to a set of recipients in a single statement
+ * via the shared notificationService (in-app MySQL + Gmail mirror). */
+async function notifyMany(conn, userIds, title, message, link = null, options = {}) {
+  return notifyUsers(conn, userIds, title, message, link, options);
 }
 
 async function activeUserIdsByRole(conn, role) {
@@ -104,20 +82,6 @@ async function notifyApprovers(conn, title, message, link = null) {
   await notifyMany(conn, await activeUserIdsByRole(conn, 'campus_admin'), title, message, link);
 }
 
-async function activeEmailsByRole(connOrPool, role) {
-  const [rows] = await connOrPool.query(
-    'SELECT email FROM users WHERE role = ? AND status = "active"',
-    [role]
-  );
-  return rows.map((r) => r.email).filter(Boolean);
-}
-
-async function userEmailById(connOrPool, userId) {
-  if (!userId) return null;
-  const [rows] = await connOrPool.query('SELECT email FROM users WHERE id = ?', [userId]);
-  return rows[0]?.email || null;
-}
-
 export async function checkAndRemindOverdueUrgentRequests(connOrPool) {
   try {
     const [overdueList] = await connOrPool.query(
@@ -147,10 +111,9 @@ export async function checkAndRemindOverdueUrgentRequests(connOrPool) {
 
       // 2. Notify Immediate Supervisor
       let targetSupervisorId = item.supervisor_id;
-      let targetSupervisorEmail = null;
       if (!targetSupervisorId && item.immediate_supervisor) {
         const [sups] = await connOrPool.query(
-          "SELECT id, first_name, last_name, email FROM users WHERE (is_supervisor = 1 OR role = 'supervisor') AND status = 'active'"
+          "SELECT id, first_name, last_name FROM users WHERE (is_supervisor = 1 OR role = 'supervisor') AND status = 'active'"
         );
         const nameClean = item.immediate_supervisor.toLowerCase();
         const hit = sups.find((s) => {
@@ -159,11 +122,7 @@ export async function checkAndRemindOverdueUrgentRequests(connOrPool) {
         });
         if (hit) {
           targetSupervisorId = hit.id;
-          targetSupervisorEmail = hit.email;
         }
-      } else if (targetSupervisorId) {
-        const [[sUser]] = await connOrPool.query('SELECT email FROM users WHERE id = ?', [targetSupervisorId]);
-        if (sUser) targetSupervisorEmail = sUser.email;
       }
 
       if (targetSupervisorId) {
@@ -188,27 +147,6 @@ export async function checkAndRemindOverdueUrgentRequests(connOrPool) {
         'UPDATE job_requests SET urgent_overdue_notified = 1 WHERE id = ?',
         [item.id]
       );
-
-      // Send emails asynchronously
-      (async () => {
-        try {
-          if (item.requester_email) {
-            await emailUrgentOverdueRequester(item.requester_email, {
-              ticketNo: item.ticket_no,
-              officialTracking: tracking
-            });
-          }
-          if (targetSupervisorEmail) {
-            await emailUrgentOverdueSupervisor(targetSupervisorEmail, {
-              requesterName,
-              ticketNo: item.ticket_no,
-              officialTracking: tracking
-            });
-          }
-        } catch (e) {
-          console.warn('[UrgentReminder] Overdue email sending failed:', e.message);
-        }
-      })();
     }
   } catch (err) {
     console.warn('[UrgentReminder] checkAndRemindOverdueUrgentRequests failed:', err.message);
@@ -230,6 +168,7 @@ function normalizeStatus(s) {
   if (str === 'pendingsupervisorapproval' || str === 'supervisorapproval' || str === 'supervisor') return 'Pending Supervisor Approval';
   if (str === 'pending') return 'Pending';
   if (str === 'underreview' || str === 'review') return 'Under Review';
+  if (str === 'forverification' || str === 'verification') return 'For Verification';
   if (str === 'pendingfinalapproval' || str === 'finalapproval') return 'Pending Final Approval';
   if (str === 'awaitingsignatures' || str === 'awaiting' || str === 'awaitsignature') return 'Awaiting Signatures';
   if (str === 'approved') return 'Approved';
@@ -253,8 +192,8 @@ function applyVisibilityScope(query, params, user) {
   if (isPrivileged(user.role)) {
     // no filter — the PDAS office sees the whole queue
   } else if (isTech(user.role)) {
-    query += ' AND (jr.assigned_to = ? OR jr.assigned_to IS NULL OR jr.status IN ("Approved", "Ongoing", "Completed", "On Hold") OR jr.urgency_level = "High Risk" OR jr.request_type = "Urgent Request")';
-    params.push(user.id);
+    query += ' AND (jr.assigned_to = ? OR jr.verifier_id = ? OR jr.status = "Approved" OR (jr.request_type = "Urgent Request" AND jr.status NOT IN ("Draft", "Pending Supervisor Approval", "Returned")))';
+    params.push(user.id, user.id);
   } else if (user.role === 'faculty' || user.role === 'staff' || user.role === 'supervisor') {
     if (user.is_supervisor || user.isSupervisor || user.role === 'supervisor') {
       const clauses = ['jr.requester_id = ?', 'jr.supervisor_id = ?'];
@@ -293,11 +232,15 @@ const JOB_REQUEST_LIST_FIELDS = `
   jr.supervisor_remarks, jr.admin_approved, jr.admin_approved_at, jr.admin_remarks,
   jr.admin_field_remarks, jr.campus_admin_approved, jr.campus_admin_approved_at,
   jr.campus_admin_remarks, jr.official_tracking_no, jr.rejection_stage, jr.rejection_remarks,
+  jr.scheduled_start_time, jr.scheduled_end_time,
+  jr.assignment_status, jr.assignment_responded_at, jr.assignment_decline_remarks, jr.last_declined_by,
+  jr.verifier_id, jr.verification_status, jr.verified_by, jr.verified_at, jr.verification_remarks,
   jr.request_details,
   CONCAT(req.first_name, ' ', req.last_name) AS requester_name,
   req.department AS requester_dept,
   req.email AS requester_email,
   CONCAT(tech.first_name, ' ', tech.last_name) AS assignee_name,
+  CONCAT(ver.first_name, ' ', ver.last_name) AS verifier_name,
   CONCAT(appr.first_name, ' ', appr.last_name) AS approver_name,
   appr.role AS approver_role,
   cl.building, cl.floor, cl.room
@@ -312,6 +255,7 @@ router.get('/', async (req, res) => {
       FROM job_requests jr
       LEFT JOIN users req ON req.id = jr.requester_id
       LEFT JOIN users tech ON tech.id = jr.assigned_to
+      LEFT JOIN users ver ON ver.id = jr.verifier_id
       LEFT JOIN users appr ON appr.id = jr.approved_by
       LEFT JOIN campus_locations cl ON cl.id = jr.location_id
       WHERE jr.is_archived = ?
@@ -440,12 +384,14 @@ router.get('/:id', async (req, res) => {
               req.department AS requester_dept,
               req.email AS requester_email,
               CONCAT(tech.first_name, ' ', tech.last_name) AS assignee_name,
+              CONCAT(ver.first_name, ' ', ver.last_name) AS verifier_name,
               CONCAT(appr.first_name, ' ', appr.last_name) AS approver_name,
               appr.role AS approver_role,
               cl.building, cl.floor, cl.room
        FROM job_requests jr
        LEFT JOIN users req ON req.id = jr.requester_id
        LEFT JOIN users tech ON tech.id = jr.assigned_to
+       LEFT JOIN users ver ON ver.id = jr.verifier_id
        LEFT JOIN users appr ON appr.id = jr.approved_by
        LEFT JOIN campus_locations cl ON cl.id = jr.location_id
        WHERE jr.id = ? OR jr.ticket_no = ?`,
@@ -496,8 +442,6 @@ router.post('/', async (req, res) => {
       description,
       urgencyLevel,
       priority,
-      requestType,
-      isStandardFormFilled,
       immediateSupervisor,
       idempotencyKey,
       scopeOfWorks,
@@ -596,77 +540,74 @@ router.post('/', async (req, res) => {
        supervisory confirmation, and the audit row says so by name. That is the
        documented behaviour for a requester who is the Supervisor of their own
        unit, and for a requester with no Supervisor assigned. */
-    let supervisorId = null;
-    let resolvedImmediateSupervisor = immediateSupervisor;
+    // Enforce PDAS office hours (blocks evening / after-hours non-draft submissions)
     if (!isDraft) {
+      const officeCheck = checkOfficeHours();
+      if (!officeCheck.allowed) {
+        return res.status(403).json({
+          message: officeCheck.reason,
+          code: 'OUTSIDE_OFFICE_HOURS',
+          windowLabel: officeCheck.windowLabel,
+        });
+      }
+    }
+
+    // Resolve explicitly assigned Immediate Supervisor(s) from user_supervisors / users.supervisor_id.
+    // Never guess by department or allow arbitrary free-text supervisor selection.
+    let supervisorId = null;
+    let resolvedImmediateSupervisor = '';
+    const isCampusAdminFiling = !isDraft && req.user.role === 'campus_admin';
+
+    if (!isDraft && !isCampusAdminFiling) {
       const [meRows] = await conn.query(
         'SELECT id, role, supervisor_id, is_supervisor, department FROM users WHERE id = ?',
         [req.user.id]
       );
       const me = meRows[0] || null;
 
-      if (me && me.supervisor_id && Number(me.supervisor_id) !== Number(me.id)) {
-        const [assigned] = await conn.query(
-          "SELECT id FROM users WHERE id = ? AND status = 'active'",
-          [me.supervisor_id]
-        );
-        if (assigned.length) supervisorId = assigned[0].id;
-      }
+      const [assignedSupervisors] = await conn.query(
+        `SELECT DISTINCT s.id, s.first_name, s.middle_name, s.last_name, s.ext_name
+         FROM users s
+         WHERE s.status = 'active'
+           AND s.is_supervisor = 1
+           AND s.id <> ?
+           AND (
+             s.id IN (SELECT supervisor_id FROM user_supervisors WHERE user_id = ?)
+             OR s.id = ?
+           )
+         ORDER BY s.last_name ASC, s.first_name ASC`,
+        [req.user.id, req.user.id, me?.supervisor_id || 0]
+      );
 
-      if (!supervisorId) {
-        const named = String(immediateSupervisor || '').trim().toLowerCase();
-        if (named) {
-          const [candidates] = await conn.query(
-            "SELECT id, first_name, last_name FROM users WHERE is_supervisor = 1 AND status = 'active'"
-          );
-          const hit = candidates.find((u) => {
-            const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase();
-            return Boolean(fullName) && (named.includes(fullName) || fullName.includes(named));
-          });
-          if (hit) supervisorId = hit.id;
-        }
-      }
-
-      if (!supervisorId && me && me.department) {
-        const [deptSupervisors] = await conn.query(
-          "SELECT id, first_name, last_name FROM users WHERE department = ? AND is_supervisor = 1 AND status = 'active' LIMIT 1",
-          [me.department]
-        );
-        if (deptSupervisors.length) {
-          supervisorId = deptSupervisors[0].id;
-          if (!resolvedImmediateSupervisor) {
-            resolvedImmediateSupervisor = [deptSupervisors[0].first_name, deptSupervisors[0].last_name].filter(Boolean).join(' ');
-          }
-        }
-      }
-
-      // Only populate resolvedImmediateSupervisor if the user actually had an assigned or department supervisor
-      // or if they explicitly provided one. Never fabricate an immediate supervisor from another department.
-      if (supervisorId && !resolvedImmediateSupervisor) {
-        const [supUser] = await conn.query('SELECT first_name, last_name FROM users WHERE id = ?', [supervisorId]);
-        if (supUser.length) {
-          resolvedImmediateSupervisor = [supUser[0].first_name, supUser[0].last_name].filter(Boolean).join(' ');
-        }
-      }
-
-      // SA-2: Block request submission for regular faculty/staff who are not themselves a supervisor
-      // if their department has no designated active Immediate Supervisor.
-      const isRegularRequester =
-        ['faculty', 'staff'].includes(String(req.user.role || '').toLowerCase()) &&
-        !Boolean(me?.is_supervisor || req.user.is_supervisor || req.user.isSupervisor);
-      if (isRegularRequester && !supervisorId) {
+      if (assignedSupervisors.length === 0) {
         return res.status(422).json({
           message:
-            'Your department does not have a designated active Immediate Supervisor yet. Request submission is blocked until the Super Administrator designates a supervisor for your department.'
+            'No Immediate Supervisor is assigned to your account. You cannot submit a job request until the Super Administrator assigns an Immediate Supervisor to you.'
         });
       }
-    }
 
-    // ── Campus Admin self-filed request: auto-approve ──────────────────────
-    // When a campus_admin files a request they simultaneously act as requester,
-    // immediate supervisor, and approver. The request skips Pending and
-    // Pending Supervisor Approval stages and is created directly as 'Approved'.
-    const isCampusAdminFiling = !isDraft && req.user.role === 'campus_admin';
+      const formatSupName = (s) =>
+        [s.first_name, s.middle_name, s.last_name, s.ext_name].filter(Boolean).join(' ').trim();
+
+      if (assignedSupervisors.length === 1) {
+        supervisorId = assignedSupervisors[0].id;
+        resolvedImmediateSupervisor = formatSupName(assignedSupervisors[0]);
+      } else {
+        // Multiple supervisors assigned by Superadmin — requester must choose one from their assigned list
+        const requestedSupId = req.body.supervisorId ? Number(req.body.supervisorId) : null;
+        const requestedSupName = String(immediateSupervisor || '').trim().toLowerCase();
+        const chosen =
+          (requestedSupId && assignedSupervisors.find((s) => Number(s.id) === requestedSupId)) ||
+          (requestedSupName && assignedSupervisors.find((s) => formatSupName(s).toLowerCase() === requestedSupName));
+        if (!chosen) {
+          return res.status(400).json({
+            message: 'Please select one of your assigned Immediate Supervisors.'
+          });
+        }
+        supervisorId = chosen.id;
+        resolvedImmediateSupervisor = formatSupName(chosen);
+      }
+    }
 
     if (isCampusAdminFiling) {
       // Self-endorse: override whatever was typed (or left blank) in the form.
@@ -804,7 +745,7 @@ router.post('/', async (req, res) => {
         isDraft
           ? 'Saved as Draft'
           : isCampusAdminFiling
-            ? 'Filed, self-endorsed and self-approved by Campus Administrator — routed directly to PDAS Admin for technician assignment'
+            ? 'Filed, self-endorsed and self-approved by Campus Administrator — routed directly to PDAS Director for technician assignment'
             : (finalUrgency === 'High Risk' || finalCategory === 'Urgent Hazard')
               ? 'High / Urgent priority job request submitted & electronically signed'
               : 'Submitted & Electronically signed'
@@ -818,7 +759,7 @@ router.post('/', async (req, res) => {
       const adminFullName = req.user.name || req.user.email;
 
       if (isCampusAdminFiling) {
-        // Campus Admin self-filed: already approved — notify admins only for technician assignment.
+        // Campus Administrator self-filed: already approved — notify admins only for technician assignment.
         // No supervisor or approver notification needed (they are both the campus admin themselves).
         await notifyAdmins(
           conn,
@@ -832,7 +773,7 @@ router.post('/', async (req, res) => {
           conn,
           req.user.id,
           'Request Filed & Auto-Approved',
-          `${ticketNo} has been filed and automatically approved. It has been forwarded to the System Administrator for technician assignment.`,
+          `${ticketNo} has been filed and automatically approved. It has been forwarded to the PDAS Director for technician assignment.`,
           `/job-requests/${result.insertId}`
         );
       } else {
@@ -870,15 +811,15 @@ router.post('/', async (req, res) => {
           // Admin receives standard notification
           await notifyAdmins(
             conn,
-            'New Job Request Filed',
-            `${ticketNo} was filed by ${req.user.email} (${finalCategory}, ${finalUrgency}).`,
+            'New Job Request Filed & Electronically Signed',
+            `${ticketNo} was submitted and electronically signed by ${req.user.email} (${finalCategory}, ${finalUrgency}).`,
             `/job-requests/${result.insertId}`
           );
           // Standard request: notify approvers and supervisors for action
           await notifyApprovers(
             conn,
-            'New Job Request Filed',
-            `${ticketNo} was filed by ${req.user.email} (${finalCategory}, ${finalUrgency}).`,
+            'New Job Request Filed & Electronically Signed',
+            `${ticketNo} was submitted and electronically signed by ${req.user.email} (${finalCategory}, ${finalUrgency}).`,
             `/job-requests/${result.insertId}`
           );
           if (supervisorId) {
@@ -887,14 +828,14 @@ router.post('/', async (req, res) => {
               conn,
               supervisorId,
               'Awaiting your endorsement',
-              `${ticketNo} was filed by your supervisee ${requesterName} and is awaiting your endorsement.`,
+              `${ticketNo} was submitted and electronically signed by your team member ${requesterName} and is awaiting your endorsement.`,
               `/job-requests/${result.insertId}`
             );
           } else {
             await notifySupervisors(
               conn,
               'Awaiting your endorsement',
-              `${ticketNo} was filed by ${req.user.email} and is awaiting endorsement.`,
+              `${ticketNo} was submitted and electronically signed by ${req.user.email} and is awaiting endorsement.`,
               `/job-requests/${result.insertId}`
             );
           }
@@ -902,8 +843,8 @@ router.post('/', async (req, res) => {
           await notify(
             conn,
             req.user.id,
-            'Request Submitted',
-            `${ticketNo} has been filed successfully and is awaiting supervisor endorsement.`,
+            'Request Submitted & Electronically Signed',
+            `${ticketNo} has been submitted and electronically signed, and is awaiting supervisor endorsement.`,
             `/job-requests/${result.insertId}`
           );
         }
@@ -917,29 +858,10 @@ router.post('/', async (req, res) => {
     // the caller.
     await auditLog(conn, { actorId: req.user.id, action: isDraft ? 'request.draft' : 'request.submitted', entity: 'job_request', entityId: result.insertId, details: ticketNo });
 
-    if (!isDraft) {
-      (async () => {
-        try {
-          const adminEmails = await activeEmailsByRole(pool, 'admin');
-          const requesterName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ') || req.user.email;
-          const isUrgent = finalUrgency === 'High Risk' || finalReqType === 'Urgent Request' || finalCategory === 'Urgent Hazard';
-          await emailNewRequest(adminEmails, {
-            ticketNo,
-            category: finalCategory,
-            urgency: finalUrgency,
-            requesterName,
-            isUrgent,
-          });
-        } catch (e) {
-          console.warn('[Email] POST / notification error:', e.message);
-        }
-      })();
-    }
-
     res.status(201).json({ message: isDraft ? 'Saved as draft.' : 'Request filed.', id: result.insertId, ticketNo, status: finalStatus });
   } catch (err) {
     if (conn) {
-      try { await conn.rollback(); } catch {}
+      try { await conn.rollback(); } catch { }
     }
     /* Two concurrent retries with the same key: the unique index is the real
        guard, because the pre-INSERT check cannot see an uncommitted row. The
@@ -1031,15 +953,6 @@ router.post('/:id/supervisor-action', requireRole('supervisor'), async (req, res
       await notify(conn, jr.requester_id, 'Supervisor Approved Request', `${jr.ticket_no} was endorsed by your Immediate Supervisor and is now with PDAS.`, `/job-requests/${jr.id}`);
       await auditLog(conn, { actorId: req.user.id, action: 'request.supervisor.approved', entity: 'job_request', entityId: jr.id, details: remarks || 'Approved' });
       await conn.commit();
-      (async () => {
-        try {
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          const supervisorName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ') || req.user.email;
-          await emailSupervisorEndorsed(requesterEmail, { ticketNo: jr.ticket_no, supervisorName });
-        } catch (e) {
-          console.warn('[Email] supervisor-action approve notification error:', e.message);
-        }
-      })();
       return res.json({ message: 'Endorsed. Now with PDAS.', status: 'Under Review' });
     } else {
       if (!remarks || !remarks.trim()) {
@@ -1062,14 +975,6 @@ router.post('/:id/supervisor-action', requireRole('supervisor'), async (req, res
       await notify(conn, jr.requester_id, 'Request Returned by Supervisor', `${jr.ticket_no} was returned for revision: ${remarks.trim()}`, `/job-requests/${jr.id}`);
       await auditLog(conn, { actorId: req.user.id, action: 'request.supervisor.returned', entity: 'job_request', entityId: jr.id, details: remarks.trim() });
       await conn.commit();
-      (async () => {
-        try {
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          await emailSupervisorReturned(requesterEmail, { ticketNo: jr.ticket_no, remarks: remarks.trim() });
-        } catch (e) {
-          console.warn('[Email] supervisor-action return notification error:', e.message);
-        }
-      })();
       return res.json({ message: 'Request returned to requester for revision.', status: 'Returned' });
     }
   } catch (err) {
@@ -1126,6 +1031,12 @@ router.post('/:id/admin-action', requireRole('admin'), async (req, res) => {
     }
 
     if (action === 'approve') {
+      if (jr.verification_status !== 'verified') {
+        await conn.rollback();
+        return res.status(409).json({
+          message: 'On-site verification by Maintenance is required before endorsing to the Campus Administrator. Please send this request For Verification first.',
+        });
+      }
       const fRemarksStr = fieldRemarks ? (typeof fieldRemarks === 'object' ? JSON.stringify(fieldRemarks) : String(fieldRemarks)) : null;
       await conn.query(
         `UPDATE job_requests SET 
@@ -1139,24 +1050,15 @@ router.post('/:id/admin-action', requireRole('admin'), async (req, res) => {
       );
       await conn.query(
         'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Pending Final Approval", ?, ?)',
-        [req.params.id, jr.status, req.user.id, `Admin Approved & Routed to Campus Admin: ${remarks || 'Approved'}`]
+        [req.params.id, jr.status, req.user.id, `PDAS Director Approved & Routed to Campus Administrator: ${remarks || 'Approved'}`]
       );
       await notifyApprovers(conn, 'Pending Final Approval', `${jr.ticket_no} is waiting for your final approval.`, `/campus-admin-dashboard`);
-      await notify(conn, jr.requester_id, 'PDAS Admin Approved', `${jr.ticket_no} was approved by PDAS. It is now with the Campus Administrator.`, `/job-requests/${jr.id}`);
+      await notify(conn, jr.requester_id, 'PDAS Director Approved', `${jr.ticket_no} was approved by PDAS. It is now with the Campus Administrator.`, `/job-requests/${jr.id}`);
       if (jr.supervisor_id) {
-        await notify(conn, jr.supervisor_id, 'Request Endorsed to Campus Admin', `${jr.ticket_no} was evaluated by PDAS and submitted to the Campus Administrator for final approval.`, `/job-requests/${jr.id}`);
+        await notify(conn, jr.supervisor_id, 'Request Endorsed to Campus Administrator', `${jr.ticket_no} was evaluated by PDAS and submitted to the Campus Administrator for final approval.`, `/job-requests/${jr.id}`);
       }
       await auditLog(conn, { actorId: req.user.id, action: 'request.admin.approved', entity: 'job_request', entityId: jr.id, details: remarks || 'Admin approved' });
       await conn.commit();
-      (async () => {
-        try {
-          const approverEmails = await activeEmailsByRole(pool, 'campus_admin');
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          await emailAdminApproved(approverEmails, requesterEmail, { ticketNo: jr.ticket_no });
-        } catch (e) {
-          console.warn('[Email] admin-action approve notification error:', e.message);
-        }
-      })();
       return res.json({ message: 'Approved by PDAS. Now with the Campus Administrator.', status: 'Pending Final Approval' });
     } else {
       const combinedRemarks = remarks || (fieldRemarks ? JSON.stringify(fieldRemarks) : 'Needs revision');
@@ -1172,19 +1074,11 @@ router.post('/:id/admin-action', requireRole('admin'), async (req, res) => {
       );
       await conn.query(
         'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Returned", ?, ?)',
-        [req.params.id, jr.status, req.user.id, `Returned by PDAS Admin: ${combinedRemarks}`]
+        [req.params.id, jr.status, req.user.id, `Returned by PDAS Director: ${combinedRemarks}`]
       );
       await notify(conn, jr.requester_id, 'Request Returned for Revision', `${jr.ticket_no} was returned for revision: ${combinedRemarks}`, `/job-requests/${jr.id}`);
       await auditLog(conn, { actorId: req.user.id, action: 'request.admin.returned', entity: 'job_request', entityId: jr.id, details: combinedRemarks });
       await conn.commit();
-      (async () => {
-        try {
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          await emailSupervisorReturned(requesterEmail, { ticketNo: jr.ticket_no, remarks: combinedRemarks });
-        } catch (e) {
-          console.warn('[Email] admin-action return notification error:', e.message);
-        }
-      })();
       return res.json({ message: 'Request returned to requester for revision.', status: 'Returned' });
     }
   } catch (err) {
@@ -1197,7 +1091,7 @@ router.post('/:id/admin-action', requireRole('admin'), async (req, res) => {
 });
 
 // Step 3 (4): POST /api/job-requests/:id/approver-action
-// Final approval belongs to the Approver alone. The System Administrator
+// Final approval belongs to the Campus Administrator alone. The PDAS Director
 // endorses at the previous level, so letting 'admin' in here as well would let
 // one account both endorse and finally approve the same request.
 router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res) => {
@@ -1230,7 +1124,7 @@ router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res
        Pending, skipping both the Immediate Supervisor and PDAS evaluation, and
        could re-open a Completed or Rejected ticket. A DECLINE is not sent
        straight to the requester: the manuscript routes it back THROUGH the
-       System Administrator, so the target is 'Under Review' (PDAS) rather than
+       PDAS Director, so the target is 'Under Review' (PDAS) rather than
        a terminal state — the admin then returns it onward with remarks. */
     const guard = assertAgainstPolicy({
       user: req.user,
@@ -1248,7 +1142,7 @@ router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res
       existingDetails = typeof jr.request_details === 'string'
         ? JSON.parse(jr.request_details)
         : (jr.request_details || {});
-    } catch {}
+    } catch { }
 
     if (action === 'approve') {
       existingDetails.finalAction = {
@@ -1274,20 +1168,20 @@ router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res
       );
       await conn.query(
         'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Approved", ?, ?)',
-        [realId, jr.status, req.user.id, `Campus Admin Final Approval: ${remarks || 'Approved'}`]
+        [realId, jr.status, req.user.id, `Campus Administrator Final Approval: ${remarks || 'Approved'}`]
       );
       const isUrgent = jr.request_type === 'Urgent Request' || jr.urgency_level === 'High Risk' || jr.category === 'Urgent Hazard';
       await notifyAdmins(
         conn,
         isUrgent ? 'URGENT: Maintenance Dispatch Required' : 'Action Required: Assign Maintenance',
         isUrgent
-          ? `URGENT INCIDENT: ${jr.ticket_no} has been approved by the Campus Administrator. Please assign maintenance personnel immediately to begin emergency work.`
-          : `${jr.ticket_no} was approved by the Campus Administrator. Please assign maintenance personnel to begin work.`,
+          ? `URGENT INCIDENT: ${jr.ticket_no} has been electronically approved by the Campus Administrator. Please assign maintenance personnel immediately to begin emergency work.`
+          : `${jr.ticket_no} was electronically approved by the Campus Administrator. Please assign maintenance personnel to begin work.`,
         `/job-requests/${jr.id}`
       );
-      await notify(conn, jr.requester_id, 'Final Approval Granted', `${jr.ticket_no} was approved by the Campus Administrator. Maintenance is being assigned.`, `/job-requests/${jr.id}`);
+      await notify(conn, jr.requester_id, 'Final Approval Granted', `${jr.ticket_no} was electronically approved by the Campus Administrator. Maintenance is being assigned.`, `/job-requests/${jr.id}`);
       if (jr.supervisor_id) {
-        await notify(conn, jr.supervisor_id, 'Final Approval Granted', `${jr.ticket_no} was granted final approval by the Campus Administrator. PDAS is assigning maintenance personnel.`, `/job-requests/${jr.id}`);
+        await notify(conn, jr.supervisor_id, 'Final Approval Granted', `${jr.ticket_no} was electronically approved by the Campus Administrator. PDAS is assigning maintenance personnel.`, `/job-requests/${jr.id}`);
       }
       await auditLog(conn, { actorId: req.user.id, action: 'request.approver.approved', entity: 'job_request', entityId: realId, details: remarks || 'Approved' });
       /* The control number is issued when the work order is created, not here:
@@ -1296,15 +1190,6 @@ router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res
          existing one if the request already carries it, so the approver's dialog
          can show the number the request will be filed under. */
       await conn.commit();
-      (async () => {
-        try {
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          const adminEmails = await activeEmailsByRole(pool, 'admin');
-          await emailFinalApproved(requesterEmail, adminEmails, { ticketNo: jr.ticket_no });
-        } catch (e) {
-          console.warn('[Email] approver-action approve notification error:', e.message);
-        }
-      })();
       return res.json({
         message: 'Final approval recorded. Now with PDAS for assignment.',
         status: 'Approved',
@@ -1337,22 +1222,13 @@ router.post('/:id/approver-action', requireRole('campus_admin'), async (req, res
         'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Under Review", ?, ?)',
         [realId, jr.status, req.user.id, `Disapproved by Campus Administrator — back to PDAS: ${remarks.trim()}`]
       );
-      // The System Administrator is the one who now carries it: they decide
+      // The PDAS Director is the one who now carries it: they decide
       // whether to return it to the requester or to revise it themselves.
-      await notifyAdmins(conn, 'Request Disapproved by Campus Admin', `${jr.ticket_no} was not approved and is back with PDAS: ${remarks.trim()}`, `/job-requests/${jr.id}`);
-      await notify(conn, jr.requester_id, 'Request Disapproved via PDAS Admin', `${jr.ticket_no} was not approved: ${remarks.trim()} It is back with the PDAS office, which will return it to you for revision.`, `/job-requests/${jr.id}`);
+      await notifyAdmins(conn, 'Request Disapproved by Campus Administrator', `${jr.ticket_no} was not approved and is back with PDAS: ${remarks.trim()}`, `/job-requests/${jr.id}`);
+      await notify(conn, jr.requester_id, 'Request Disapproved via PDAS Director', `${jr.ticket_no} was not approved: ${remarks.trim()} It is back with the PDAS office, which will return it to you for revision.`, `/job-requests/${jr.id}`);
       await auditLog(conn, { actorId: req.user.id, action: 'request.approver.rejected', entity: 'job_request', entityId: realId, details: remarks.trim() });
       await conn.commit();
-      (async () => {
-        try {
-          const adminEmails = await activeEmailsByRole(pool, 'admin');
-          const requesterEmail = await userEmailById(pool, jr.requester_id);
-          await emailFinalRejected(adminEmails, requesterEmail, { ticketNo: jr.ticket_no, remarks: remarks.trim() });
-        } catch (e) {
-          console.warn('[Email] approver-action reject notification error:', e.message);
-        }
-      })();
-      return res.json({ message: 'Not approved. Returned to the System Administrator.', status: 'Under Review' });
+      return res.json({ message: 'Not approved. Returned to the PDAS Director.', status: 'Under Review' });
     }
   } catch (err) {
     await conn.rollback();
@@ -1370,10 +1246,30 @@ router.post('/:id/assign-technician', requireRole('admin'), async (req, res) => 
   let conn;
   try {
     conn = await pool.getConnection();
-    const { assignedTo, assignedToName, scheduledDate } = req.body;
+    const { assignedTo, assignedToName, scheduledDate, scheduledStartTime, scheduledEndTime } = req.body;
     if (!assignedTo) {
       return res.status(400).json({ message: 'Maintenance personnel assignment is required.' });
     }
+
+    // Strictly require scheduled date and start/end time window so every assignment
+    // is checked against overlapping tasks and duty availability.
+    const effectiveDate = normalizeDateKey(scheduledDate);
+    if (!effectiveDate) {
+      return res.status(400).json({ message: 'Scheduled date is required for maintenance personnel assignment.' });
+    }
+    if (!scheduledStartTime || !scheduledEndTime) {
+      return res.status(400).json({ message: 'Both scheduled start time and end time are required.' });
+    }
+    const startMin = parseTimeToMinutes(scheduledStartTime);
+    const endMin = parseTimeToMinutes(scheduledEndTime);
+    if (startMin === null) {
+      return res.status(400).json({ message: 'Invalid scheduled start time.' });
+    }
+    if (endMin === null || endMin <= startMin) {
+      return res.status(400).json({ message: 'Scheduled end time must be later than start time.' });
+    }
+    const startSql = minutesToTimeSql(startMin);
+    const endSql = minutesToTimeSql(endMin);
 
     /* assigned_to is a foreign key, not a name.
        The client used to send the <select>'s display value
@@ -1382,8 +1278,10 @@ router.post('/:id/assign-technician', requireRole('admin'), async (req, res) => 
        the technician the work order named could never open it, and the admin
        table showed a name the database did not hold. Resolve the person and
        fail loudly if they are not a maintenance account. */
+    await conn.beginTransaction();
+    // Lock technician row to serialize concurrent assignments for the same personnel
     const [[technician]] = await conn.query(
-      "SELECT id, first_name, last_name FROM users WHERE id = ? AND role IN ('maintenance', 'technician') AND status = 'active'",
+      "SELECT id, first_name, last_name, availability_status FROM users WHERE id = ? AND role IN ('maintenance', 'technician') AND status = 'active' FOR UPDATE",
       [assignedTo]
     );
     if (!technician) {
@@ -1393,7 +1291,6 @@ router.post('/:id/assign-technician', requireRole('admin'), async (req, res) => 
       });
     }
     const displayName = [technician.first_name, technician.last_name].filter(Boolean).join(' ') || String(assignedToName || '');
-    await conn.beginTransaction();
     const [rows] = await conn.query('SELECT * FROM job_requests WHERE id = ? FOR UPDATE', [req.params.id]);
     const jr = rows[0];
     if (!jr) {
@@ -1414,6 +1311,47 @@ router.post('/:id/assign-technician', requireRole('admin'), async (req, res) => 
       return res.status(guard.status).json({ message: guard.message });
     }
 
+    // Prevent reassigning back to the previous maintenance personnel who declined or flagged the request not valid
+    if (
+      jr.status === 'On Hold' &&
+      jr.verification_status === 'invalid' &&
+      (Number(jr.verified_by) === Number(technician.id) || Number(jr.assigned_to) === Number(technician.id))
+    ) {
+      await conn.rollback();
+      return res.status(400).json({
+        message: 'Cannot reassign to the same maintenance personnel who flagged this request not valid. Please choose another personnel.',
+      });
+    }
+    if (
+      jr.assignment_status === 'declined' &&
+      jr.last_declined_by &&
+      displayName.trim().toLowerCase() === String(jr.last_declined_by).trim().toLowerCase()
+    ) {
+      await conn.rollback();
+      return res.status(400).json({
+        message: 'Cannot reassign to the same maintenance personnel who declined this assignment. Please choose another personnel.',
+      });
+    }
+
+    // Strictly block assignment if personnel is Off Duty or already booked at an overlapping date & time
+    const availability = await checkTechnicianAvailability(conn, {
+      technicianId: technician.id,
+      technicianName: displayName,
+      scheduledDate: effectiveDate,
+      startTime: startSql,
+      endTime: endSql,
+      excludeJobRequestId: jr.id,
+    });
+    if (!availability.available) {
+      await conn.rollback();
+      return res.status(409).json({
+        message: availability.message,
+        code: 'PERSONNEL_UNAVAILABLE',
+        reason: availability.reason,
+        conflicts: availability.conflicts,
+      });
+    }
+
     // Re-use existing tracking number or generate a new atomic one.
     let officialTracking = jr.official_tracking_no || null;
     if (!officialTracking) {
@@ -1430,62 +1368,486 @@ router.post('/:id/assign-technician', requireRole('admin'), async (req, res) => 
     }
 
     const isUrgent = jr.request_type === 'Urgent Request' || jr.urgency_level === 'High Risk' || jr.category === 'Urgent Hazard';
+    const keepVerified = jr.verification_status === 'verified';
 
     await conn.query(
       `UPDATE job_requests SET
          assigned_to = ?,
          official_tracking_no = ?,
          scheduled_date = COALESCE(?, scheduled_date, CURDATE()),
+         scheduled_start_time = COALESCE(?, scheduled_start_time),
+         scheduled_end_time = COALESCE(?, scheduled_end_time),
+         assignment_status = 'pending',
+         assignment_responded_at = NULL,
+         assignment_decline_remarks = NULL,
+         verification_status = ?,
+         verified_by = ?,
+         verified_at = ?,
+         verification_remarks = ?,
          status = 'Ongoing',
          admin_approved = 1,
          admin_approved_at = COALESCE(admin_approved_at, NOW()),
          urgent_assigned_at = IF(? = 1, COALESCE(urgent_assigned_at, NOW()), urgent_assigned_at)
        WHERE id = ?`,
-      [assignedTo, officialTracking, scheduledDate || null, isUrgent ? 1 : 0, req.params.id]
+      [
+        assignedTo,
+        officialTracking,
+        scheduledDate || null,
+        startSql,
+        endSql,
+        keepVerified ? 'verified' : 'unverified',
+        keepVerified ? jr.verified_by : null,
+        keepVerified ? jr.verified_at : null,
+        keepVerified ? jr.verification_remarks : null,
+        isUrgent ? 1 : 0,
+        req.params.id
+      ]
     );
+
+    const scheduleSummary = startMin !== null && endMin !== null
+      ? ` Scheduled: ${effectiveDate}, ${formatTime12h(startMin)} – ${formatTime12h(endMin)}.`
+      : (scheduledDate ? ` Scheduled: ${effectiveDate}.` : '');
 
     await conn.query(
       'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Ongoing", ?, ?)',
-      [req.params.id, jr.status, req.user.id, `Assigned to ${displayName}. Control number ${officialTracking}.`]
+      [req.params.id, jr.status, req.user.id, `Assigned to ${displayName} (awaiting confirmation). Control number ${officialTracking}.${scheduleSummary}`]
     );
 
-    await notify(conn, technician.id, 'Work Order Assigned',
-      `${jr.ticket_no} is assigned to you. Control number ${officialTracking}.`,
+    await notify(conn, technician.id, 'Work Order Assigned – Confirmation Required',
+      `${jr.ticket_no} has been assigned to you (Control no. ${officialTracking}).${scheduleSummary} Please confirm to accept or decline this assignment.`,
       `/job-requests/${jr.id}`);
     await notify(conn, jr.requester_id, 'Maintenance Personnel Dispatched',
-      `${jr.ticket_no} has been assigned to ${displayName}. Control number ${officialTracking}.`,
+      `${jr.ticket_no} has been assigned to ${displayName}. Control number ${officialTracking}.${scheduleSummary}`,
       `/job-requests/${jr.id}`);
     if (jr.supervisor_id) {
       await notify(conn, jr.supervisor_id, 'Maintenance Personnel Dispatched',
-        `Maintenance personnel ${displayName} was dispatched for ${jr.ticket_no} (Control no. ${officialTracking}).`,
+        `Maintenance personnel ${displayName} was dispatched for ${jr.ticket_no} (Control no. ${officialTracking}).${scheduleSummary}`,
         `/job-requests/${jr.id}`);
     }
     await notifyAdmins(conn, 'Work order assigned',
-      `${jr.ticket_no} is assigned to ${displayName}. Control number ${officialTracking}.`,
+      `${jr.ticket_no} is assigned to ${displayName} (pending technician confirmation). Control number ${officialTracking}.${scheduleSummary}`,
       `/job-requests/${jr.id}`, req.user.id);
 
-    await auditLog(conn, { actorId: req.user.id, action: 'request.assigned', entity: 'job_request', entityId: jr.id, details: `Tracking: ${officialTracking}, Assignee: ${displayName} (id ${technician.id})` });
+    await auditLog(conn, { actorId: req.user.id, action: 'request.assigned', entity: 'job_request', entityId: jr.id, details: `Tracking: ${officialTracking}, Assignee: ${displayName} (id ${technician.id})${scheduleSummary}` });
     await conn.commit();
-    (async () => {
-      try {
-        const technicianEmail = await userEmailById(pool, technician.id);
-        const requesterEmail = await userEmailById(pool, jr.requester_id);
-        await emailAssigned(technicianEmail, requesterEmail, {
-          ticketNo: jr.ticket_no,
-          officialTracking,
-          technicianName: displayName,
-        });
-      } catch (e) {
-        console.warn('[Email] assign-technician notification error:', e.message);
-      }
-    })();
-    res.json({ message: 'Assigned. Control number issued.', officialTrackingNo: officialTracking, status: 'Ongoing' });
+    res.json({
+      message: 'Assigned. Awaiting maintenance personnel confirmation.',
+      officialTrackingNo: officialTracking,
+      status: 'Ongoing',
+      assignmentStatus: 'pending',
+      scheduledDate: effectiveDate,
+      scheduledStartTime: startSql,
+      scheduledEndTime: endSql,
+    });
   } catch (err) {
     await conn.rollback();
     console.error('POST /assign-technician error:', err);
     res.status(500).json({ message: 'Failed to assign maintenance personnel.' });
   } finally {
     conn.release();
+  }
+});
+
+// POST /api/job-requests/:id/assignment-response — Maintenance personnel accepts or rejects an assigned task
+router.post('/:id/assignment-response', requireRole('maintenance', 'technician'), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const { action, remarks } = req.body || {};
+    if (action !== 'accept' && action !== 'reject') {
+      return res.status(400).json({ message: "action must be 'accept' or 'reject'." });
+    }
+    const cleanRemarks = String(remarks || '').trim();
+    if (action === 'reject') {
+      if (!cleanRemarks) {
+        return res.status(400).json({ message: 'Please provide remarks explaining why you are declining this assignment.' });
+      }
+      const remarksLimitError = wordLimitError(cleanRemarks, REMARKS_WORD_LIMIT, 'remarks');
+      if (remarksLimitError) return res.status(400).json(remarksLimitError);
+    }
+
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      'SELECT * FROM job_requests WHERE id = ? OR ticket_no = ? OR official_tracking_no = ? FOR UPDATE',
+      [req.params.id, req.params.id, req.params.id]
+    );
+    const jr = rows[0];
+    if (!jr) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Job request not found.' });
+    }
+    if (isTerminalStatus(jr.status)) {
+      await conn.rollback();
+      return res.status(409).json({ message: `Cannot respond to an already ${jr.status} request.` });
+    }
+    if (Number(jr.assigned_to) !== Number(req.user.id)) {
+      await conn.rollback();
+      return res.status(403).json({ message: 'Only the assigned maintenance personnel can respond to this assignment.' });
+    }
+    if (jr.assignment_status && jr.assignment_status !== 'pending') {
+      await conn.rollback();
+      return res.status(409).json({ message: `This assignment has already been ${jr.assignment_status}.` });
+    }
+
+    const techName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ').trim() || req.user.name || req.user.email || 'Maintenance Personnel';
+
+    if (action === 'accept') {
+      // Lock technician row and strictly verify availability on this date & time before accepting
+      await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [req.user.id]);
+      const acceptAvailability = await checkTechnicianAvailability(conn, {
+        technicianId: req.user.id,
+        technicianName: techName,
+        scheduledDate: jr.scheduled_date,
+        startTime: jr.scheduled_start_time,
+        endTime: jr.scheduled_end_time,
+        excludeJobRequestId: jr.id,
+      });
+      if (!acceptAvailability.available) {
+        // Notify PDAS Admins inside the transaction connection (no ticket mutation occurred)
+        await notifyAdmins(
+          conn,
+          `Personnel Unavailable – Schedule Conflict: ${jr.ticket_no}`,
+          `${acceptAvailability.message} Please reschedule or reassign ${jr.ticket_no}.`,
+          `/job-requests/${jr.id}`
+        );
+        await conn.commit();
+        return res.status(409).json({
+          message: acceptAvailability.message,
+          code: 'PERSONNEL_UNAVAILABLE',
+          reason: acceptAvailability.reason,
+          conflicts: acceptAvailability.conflicts,
+        });
+      }
+
+      await conn.query(
+        `UPDATE job_requests
+         SET assignment_status = 'accepted',
+             assignment_responded_at = NOW(),
+             assignment_decline_remarks = NULL
+         WHERE id = ?`,
+        [jr.id]
+      );
+      await conn.query(
+        'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)',
+        [jr.id, jr.status, jr.status, req.user.id, `Assignment accepted by ${techName}.`]
+      );
+      await notifyAdmins(
+        conn,
+        `Assignment Accepted: ${jr.ticket_no}`,
+        `${techName} accepted work order ${jr.ticket_no}.`,
+        `/job-requests/${jr.id}`
+      );
+      await auditLog(conn, {
+        actorId: req.user.id,
+        action: 'request.assignment.accepted',
+        entity: 'job_request',
+        entityId: jr.id,
+        details: `Accepted by ${techName}`,
+      });
+      await conn.commit();
+      return res.json({ message: 'Assignment accepted.', status: jr.status, assignmentStatus: 'accepted' });
+    }
+
+    // action === 'reject': return to Admin ('Approved') with remarks so Admin can assign another personnel
+    await conn.query(
+      `UPDATE job_requests
+       SET status = 'Approved',
+           assigned_to = NULL,
+           scheduled_start_time = NULL,
+           scheduled_end_time = NULL,
+           assignment_status = 'declined',
+           assignment_responded_at = NOW(),
+           assignment_decline_remarks = ?,
+           last_declined_by = ?
+       WHERE id = ?`,
+      [cleanRemarks, techName, jr.id]
+    );
+    await conn.query(
+      'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "Approved", ?, ?)',
+      [jr.id, jr.status, req.user.id, `Assignment declined by ${techName}: ${cleanRemarks}`]
+    );
+    await notifyAdmins(
+      conn,
+      `Assignment Declined – Reassign Required: ${jr.ticket_no}`,
+      `${techName} declined ${jr.ticket_no}. Remarks: ${cleanRemarks}. Returned for reassignment to another maintenance personnel.`,
+      `/job-requests/${jr.id}`
+    );
+    await auditLog(conn, {
+      actorId: req.user.id,
+      action: 'request.assignment.declined',
+      entity: 'job_request',
+      entityId: jr.id,
+      details: `Declined by ${techName}: ${cleanRemarks}`,
+    });
+    await conn.commit();
+    return res.json({
+      message: 'Assignment declined and returned to the PDAS Director for reassignment.',
+      status: 'Approved',
+      assignmentStatus: 'declined',
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('POST /assignment-response error:', err);
+    res.status(500).json({ message: 'Failed to process assignment confirmation.' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// POST /api/job-requests/:id/send-for-verification — PDAS Director assigns a Maintenance verifier for pre-endorsement on-site inspection
+router.post('/:id/send-for-verification', requireRole('admin', 'superadmin'), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const { verifierId, remarks } = req.body || {};
+    const cleanVerifierId = Number(verifierId);
+    if (!Number.isInteger(cleanVerifierId) || cleanVerifierId <= 0) {
+      return res.status(400).json({ message: 'Please select a maintenance personnel to inspect and verify this request.' });
+    }
+    const cleanRemarks = String(remarks || '').trim();
+    const remarksLimitError = wordLimitError(cleanRemarks, REMARKS_WORD_LIMIT, 'remarks');
+    if (remarksLimitError) return res.status(400).json(remarksLimitError);
+
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      'SELECT * FROM job_requests WHERE id = ? OR ticket_no = ? OR official_tracking_no = ? FOR UPDATE',
+      [req.params.id, req.params.id, req.params.id]
+    );
+    const jr = rows[0];
+    if (!jr) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Job request not found.' });
+    }
+
+    const guard = assertAgainstPolicy({
+      user: req.user,
+      row: jr,
+      target: 'For Verification',
+      actor: 'admin',
+    });
+    if (!guard.ok) {
+      await conn.rollback();
+      return res.status(guard.status).json({ message: guard.message });
+    }
+
+    const [techRows] = await conn.query(
+      "SELECT id, first_name, last_name, email, role, status FROM users WHERE id = ? AND role IN ('maintenance', 'technician') AND status = 'active'",
+      [cleanVerifierId]
+    );
+    const verifier = techRows[0];
+    if (!verifier) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Selected maintenance personnel not found or inactive.' });
+    }
+
+    if (
+      jr.status === 'On Hold' &&
+      jr.verification_status === 'invalid' &&
+      (Number(jr.verified_by) === Number(verifier.id) || Number(jr.verifier_id) === Number(verifier.id))
+    ) {
+      await conn.rollback();
+      return res.status(400).json({
+        message: 'Cannot send back to the same maintenance personnel who flagged this request not valid. Please choose another personnel.',
+      });
+    }
+
+    const verifierName = [verifier.first_name, verifier.last_name].filter(Boolean).join(' ').trim() || verifier.email;
+    const historyNote = cleanRemarks
+      ? `Sent for on-site verification to ${verifierName}: ${cleanRemarks}`
+      : `Sent for on-site verification to ${verifierName}.`;
+
+    await conn.query(
+      `UPDATE job_requests
+       SET status = 'For Verification',
+           verifier_id = ?,
+           verification_status = 'unverified',
+           verified_by = NULL,
+           verified_at = NULL,
+           verification_remarks = NULL
+       WHERE id = ?`,
+      [verifier.id, jr.id]
+    );
+    await conn.query(
+      'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "For Verification", ?, ?)',
+      [jr.id, jr.status, req.user.id, historyNote]
+    );
+    await notify(
+      conn,
+      verifier.id,
+      `For Verification: ${jr.ticket_no}`,
+      `PDAS Director assigned you to inspect and verify ${jr.ticket_no} on-site before endorsement.${cleanRemarks ? ` Note: ${cleanRemarks}` : ''}`,
+      `/job-requests/${jr.id}`
+    );
+    await notify(
+      conn,
+      jr.requester_id,
+      'Request Sent for On-Site Verification',
+      `${jr.ticket_no} has been routed to ${verifierName} for on-site verification before final endorsement.`,
+      `/job-requests/${jr.id}`
+    );
+    await auditLog(conn, {
+      actorId: req.user.id,
+      action: 'request.sent_for_verification',
+      entity: 'job_request',
+      entityId: jr.id,
+      details: historyNote,
+    });
+
+    await conn.commit();
+    return res.json({
+      message: `Sent to ${verifierName} for on-site verification.`,
+      status: 'For Verification',
+      verifierId: verifier.id,
+      verifierName,
+      verificationStatus: 'unverified',
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('POST /send-for-verification error:', err);
+    res.status(500).json({ message: 'Failed to send request for verification.' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+// POST /api/job-requests/:id/verify — Maintenance personnel verifies whether the reported request is valid/real
+router.post('/:id/verify', requireRole('maintenance', 'technician'), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const { result, remarks } = req.body || {};
+    if (result !== 'verified' && result !== 'invalid') {
+      return res.status(400).json({ message: "result must be 'verified' or 'invalid'." });
+    }
+    const cleanRemarks = String(remarks || '').trim();
+    if (result === 'invalid') {
+      if (!cleanRemarks) {
+        return res.status(400).json({ message: 'Please provide remarks explaining why this request is not valid.' });
+      }
+      const remarksLimitError = wordLimitError(cleanRemarks, REMARKS_WORD_LIMIT, 'remarks');
+      if (remarksLimitError) return res.status(400).json(remarksLimitError);
+    }
+
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      'SELECT * FROM job_requests WHERE id = ? OR ticket_no = ? OR official_tracking_no = ? FOR UPDATE',
+      [req.params.id, req.params.id, req.params.id]
+    );
+    const jr = rows[0];
+    if (!jr) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Job request not found.' });
+    }
+    if (isTerminalStatus(jr.status)) {
+      await conn.rollback();
+      return res.status(409).json({ message: `Cannot verify a request that is already ${jr.status}.` });
+    }
+    const isDesignatedVerifier = jr.verifier_id != null && Number(jr.verifier_id) === Number(req.user.id);
+    const isAssignedTech = jr.assigned_to != null && Number(jr.assigned_to) === Number(req.user.id);
+    if (!isDesignatedVerifier && !isAssignedTech) {
+      await conn.rollback();
+      return res.status(403).json({ message: 'Only the assigned maintenance verifier or technician can verify this request.' });
+    }
+
+    const techName = [req.user.first_name, req.user.last_name].filter(Boolean).join(' ').trim() || req.user.name || req.user.email || 'Maintenance Personnel';
+
+    if (result === 'verified') {
+      const note = cleanRemarks || 'Verified valid on-site.';
+      const nextStatus = jr.status === 'For Verification' ? 'Under Review' : jr.status;
+      await conn.query(
+        `UPDATE job_requests
+         SET status = ?,
+             verification_status = 'verified',
+             verified_by = ?,
+             verified_at = NOW(),
+             verification_remarks = ?,
+             assignment_status = IF(assignment_status = 'pending', 'accepted', assignment_status),
+             assignment_responded_at = IF(assignment_status = 'pending', NOW(), assignment_responded_at)
+         WHERE id = ?`,
+        [nextStatus, req.user.id, note, jr.id]
+      );
+      await conn.query(
+        'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)',
+        [jr.id, jr.status, nextStatus, req.user.id, `Request verified as valid by ${techName}.${nextStatus === 'Under Review' ? ' Returned to PDAS Director for endorsement.' : ''}`]
+      );
+      await notifyAdmins(
+        conn,
+        nextStatus === 'Under Review'
+          ? `Request Verified & Ready to Endorse: ${jr.ticket_no}`
+          : `Request Verified: ${jr.ticket_no}`,
+        nextStatus === 'Under Review'
+          ? `${techName} verified ${jr.ticket_no} on-site. It is back Under Review and ready for endorsement to the Campus Administrator.`
+          : `${techName} verified ${jr.ticket_no} as a valid maintenance request.`,
+        `/job-requests/${jr.id}`
+      );
+      if (nextStatus === 'Under Review') {
+        await notify(
+          conn,
+          jr.requester_id,
+          'On-Site Verification Complete',
+          `${jr.ticket_no} was verified valid on-site by ${techName} and returned to PDAS Director for endorsement.`,
+          `/job-requests/${jr.id}`
+        );
+      }
+      await auditLog(conn, {
+        actorId: req.user.id,
+        action: 'request.verified',
+        entity: 'job_request',
+        entityId: jr.id,
+        details: `Verified valid by ${techName}${nextStatus === 'Under Review' ? ' (returned to Under Review)' : ''}`,
+      });
+      await conn.commit();
+      return res.json({
+        message: nextStatus === 'Under Review'
+          ? 'Request verified as valid and returned to PDAS Director for endorsement.'
+          : 'Request verified as valid.',
+        status: nextStatus,
+        verificationStatus: 'verified',
+      });
+    }
+
+    // result === 'invalid': place On Hold and alert PDAS Admins with remarks
+    await conn.query(
+      `UPDATE job_requests
+       SET status = 'On Hold',
+           scheduled_start_time = NULL,
+           scheduled_end_time = NULL,
+           verification_status = 'invalid',
+           verified_by = ?,
+           verified_at = NOW(),
+           verification_remarks = ?
+       WHERE id = ?`,
+      [req.user.id, cleanRemarks, jr.id]
+    );
+    await conn.query(
+      'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, "On Hold", ?, ?)',
+      [jr.id, jr.status, req.user.id, `Flagged not valid by ${techName}: ${cleanRemarks}`]
+    );
+    await notifyAdmins(
+      conn,
+      `Request Flagged Not Valid (On Hold): ${jr.ticket_no}`,
+      `${techName} verified ${jr.ticket_no} as not valid and placed it On Hold. Remarks: ${cleanRemarks}`,
+      `/job-requests/${jr.id}`
+    );
+    await auditLog(conn, {
+      actorId: req.user.id,
+      action: 'request.verification.invalid',
+      entity: 'job_request',
+      entityId: jr.id,
+      details: `Flagged not valid by ${techName}: ${cleanRemarks}`,
+    });
+    await conn.commit();
+    return res.json({
+      message: 'Request marked not valid and placed On Hold for PDAS Director review.',
+      status: 'On Hold',
+      verificationStatus: 'invalid',
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('POST /verify error:', err);
+    res.status(500).json({ message: 'Failed to record request verification.' });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -1506,17 +1868,17 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
       return res.status(404).json({ message: 'Job request not found.' });
     }
 
-    /* Verify that the caller is PDAS Admin/Superadmin or the technician the ticket is actually assigned to. */
+    /* Verify that the caller is PDAS Director/Superadmin or the technician the ticket is actually assigned to. */
     if (!isPrivileged(req.user.role) && !(isTech(req.user.role) && (Number(jr.assigned_to) === Number(req.user.id) || !jr.assigned_to))) {
       await conn.rollback();
       return res.status(403).json({
-        message: 'Only PDAS Admin or the assigned maintenance personnel may flag this work order.'
+        message: 'Only PDAS Director or the assigned maintenance personnel may flag this work order.'
       });
     }
 
     const isDisposal = disposition === 'disposal';
     const isCannotComplete = disposition === 'cannot_complete';
-    const nextStatus = isCannotComplete ? 'On Hold' : jr.status;
+    const nextStatus = 'On Hold';
     const resolvedFlaggedBy = flaggedBy || `${req.user.first_name || ''} ${req.user.last_name || ''}`.trim() || 'Maintenance';
 
     // For 'Cannot Complete': store scheduled follow-up data in request_details
@@ -1528,7 +1890,7 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
         existingDetails = typeof jr.request_details === 'string'
           ? JSON.parse(jr.request_details)
           : (jr.request_details || {});
-      } catch {}
+      } catch { }
       updatedDetails = JSON.stringify({
         ...existingDetails,
         maintenanceFlagType: 'Cannot Complete',
@@ -1546,7 +1908,7 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
          is_replacement_flagged = ?,
          replacement_reason = ?,
          replacement_item_specs = ?,
-         replacement_procurement_status = ?,
+         replacement_procurement_status = NULL,
          replacement_disposition = ?,
          replacement_flagged_by = ?,
          replacement_flagged_at = NOW()
@@ -1557,7 +1919,6 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
         isCannotComplete ? 0 : 1,
         reason.trim(),
         itemSpecs || null,
-        (isDisposal || isCannotComplete) ? null : 'Pending Purchase Request (PR)',
         disposition || 'replacement',
         resolvedFlaggedBy,
         ...(updatedDetails !== null ? [updatedDetails] : []),
@@ -1568,21 +1929,21 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
     const historyRemarks = isCannotComplete
       ? `Cannot Complete flagged (Moved to On Hold): ${reason.trim()}. Proposed follow-up: ${req.body.scheduledWork || '—'}`
       : isDisposal
-        ? `Asset Condemned / For Disposal Flag raised: ${reason.trim()}`
-        : `Replacement Flag raised: ${reason.trim()}`;
+        ? `Asset Condemned / For Disposal Flagged (Moved to On Hold): ${reason.trim()}`
+        : `Flagged for Replacement (Moved to On Hold): ${reason.trim()}`;
     await conn.query(
       'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)',
       [jr.id, jr.status, nextStatus, req.user.id, historyRemarks]
     );
 
-    const notifTitle = isCannotComplete ? 'Cannot Complete Flagged (Placed On Hold)'
-      : isDisposal ? 'Asset Condemned / For Disposal Flagged'
-      : 'Replacement Flagged';
+    const notifTitle = isCannotComplete ? 'Cannot Complete Flagged (On Hold)'
+      : isDisposal ? 'Asset Condemned / For Disposal Flagged (On Hold)'
+        : 'Flagged for Replacement (On Hold)';
     const notifBody = isCannotComplete
-      ? `${jr.ticket_no}: ${reason.trim()}. Ticket automatically moved to On Hold for external contractor / PDAS coordination.`
+      ? `${jr.ticket_no}: ${reason.trim()}. Ticket moved to On Hold for PDAS Director review.`
       : isDisposal
-      ? `${jr.ticket_no}: Asset condemned for disposal by ${resolvedFlaggedBy}. ${reason.trim()}`
-      : `${jr.ticket_no}: ${reason.trim()}. Procurement is required.`;
+        ? `${jr.ticket_no}: Asset condemned for disposal by ${resolvedFlaggedBy}. ${reason.trim()}`
+        : `${jr.ticket_no}: Flagged for replacement by ${resolvedFlaggedBy}. ${reason.trim()}`;
 
     // Notify PDAS Admins, Superadmins, and Campus Admins
     await notifyAdmins(conn, notifTitle, notifBody, `/replacement-requests`);
@@ -1594,18 +1955,18 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
       ? `Report Recorded: Cannot Complete (${jr.ticket_no})`
       : isDisposal
         ? `Report Recorded: Asset Condemned (${jr.ticket_no})`
-        : `Report Recorded: Replacement Flag (${jr.ticket_no})`;
+        : `Report Recorded: Flagged for Replacement (${jr.ticket_no})`;
     const techConfirmBody = isCannotComplete
-      ? `Your "Cannot Complete" technical report for ${jr.ticket_no} has been recorded and escalated to PDAS Administration. The work order is now On Hold. You may view or print the PDF Technical Assessment Report from the Replacement & Flags registry.`
+      ? `Your "Cannot Complete" report for ${jr.ticket_no} has been recorded and sent to PDAS Administration (On Hold).`
       : isDisposal
-        ? `Your "Asset Condemned / For Disposal" report for ${jr.ticket_no} has been recorded and escalated to PDAS Administration. You may view or print the PDF Technical Assessment Report from the Replacement & Flags registry.`
-        : `Your "For Replacement" report for ${jr.ticket_no} has been recorded and escalated to PDAS Administration for procurement. You may view or print the PDF Technical Assessment Report from the Replacement & Flags registry.`;
+        ? `Your "Asset Condemned / For Disposal" report for ${jr.ticket_no} has been recorded and sent to PDAS Administration (On Hold).`
+        : `Your "For Replacement" report for ${jr.ticket_no} has been recorded and sent to PDAS Administration (On Hold).`;
     await notify(conn, req.user.id, techConfirmTitle, techConfirmBody, `/replacement-requests`);
 
     await auditLog(conn, { actorId: req.user.id, action: 'request.replacement_flag', entity: 'job_request', entityId: jr.id, details: `${disposition || 'replacement'}: ${reason.trim()}` });
     await conn.commit();
     res.json({
-      message: 'Outcome flag recorded. PDAS and your account were notified.',
+      message: 'Outcome flag recorded. PDAS Administration was notified.',
       isReplacementFlagged: !isCannotComplete,
       status: nextStatus
     });
@@ -1613,6 +1974,93 @@ router.post('/:id/replacement-flag', requireRole('maintenance', 'technician', 'a
     await conn.rollback();
     console.error('POST /replacement-flag error:', err);
     res.status(500).json({ message: 'Failed to raise replacement flag.' });
+  } finally {
+    conn.release();
+  }
+});
+
+// POST /api/job-requests/:id/return-to-maintenance - PDAS Admin returns a flagged item to Maintenance (Ongoing)
+router.post('/:id/return-to-maintenance', requireRole('admin', 'superadmin'), async (req, res) => {
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    const remarks = String(req.body?.remarks || '').trim();
+    const wordErr = wordLimitError(remarks, REMARKS_WORD_LIMIT, 'Remarks');
+    if (wordErr) {
+      return res.status(400).json(wordErr);
+    }
+
+    await conn.beginTransaction();
+    const [rows] = await conn.query(
+      'SELECT * FROM job_requests WHERE id = ? OR ticket_no = ? OR official_tracking_no = ? FOR UPDATE',
+      [req.params.id, req.params.id, req.params.id]
+    );
+    const jr = rows[0];
+    if (!jr) {
+      await conn.rollback();
+      return res.status(404).json({ message: 'Job request not found.' });
+    }
+
+    let updatedDetails = null;
+    try {
+      const existing = typeof jr.request_details === 'string'
+        ? JSON.parse(jr.request_details)
+        : (jr.request_details || {});
+      if (existing && existing.maintenanceFlagType) {
+        const next = { ...existing };
+        delete next.maintenanceFlagType;
+        updatedDetails = JSON.stringify(next);
+      }
+    } catch { }
+
+    const detailsClause = updatedDetails !== null ? ', request_details = ?' : '';
+    await conn.query(
+      `UPDATE job_requests SET
+         status = 'Ongoing',
+         is_replacement_flagged = 0,
+         replacement_disposition = NULL,
+         replacement_procurement_status = NULL
+         ${detailsClause}
+       WHERE id = ?`,
+      [...(updatedDetails !== null ? [updatedDetails] : []), jr.id]
+    );
+
+    const historyRemarks = remarks
+      ? `Returned to Maintenance by PDAS Director: ${remarks}`
+      : 'Returned to Maintenance by PDAS Director.';
+    await conn.query(
+      'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)',
+      [jr.id, jr.status, 'Ongoing', req.user.id, historyRemarks]
+    );
+
+    if (jr.assigned_to) {
+      await notify(
+        conn,
+        jr.assigned_to,
+        `Returned to Maintenance: ${jr.official_tracking_no || jr.ticket_no}`,
+        remarks
+          ? `${jr.official_tracking_no || jr.ticket_no} was returned to your active work queue: ${remarks}`
+          : `${jr.official_tracking_no || jr.ticket_no} was returned to your active work queue by PDAS Director.`,
+        `/work-queue/${jr.ticket_no}`
+      );
+    }
+
+    await auditLog(conn, {
+      actorId: req.user.id,
+      action: 'request.returned_to_maintenance',
+      entity: 'job_request',
+      entityId: jr.id,
+      details: remarks || 'Returned flagged request to Maintenance (Ongoing)'
+    });
+    await conn.commit();
+    res.json({
+      message: 'Request returned to Maintenance.',
+      status: 'Ongoing'
+    });
+  } catch (err) {
+    await conn.rollback();
+    console.error('POST /return-to-maintenance error:', err);
+    res.status(500).json({ message: 'Failed to return request to Maintenance.' });
   } finally {
     conn.release();
   }
@@ -1710,7 +2158,7 @@ router.put('/:id/revise', async (req, res) => {
     let parsedDetails = {};
     try {
       parsedDetails = typeof jr.request_details === 'string' ? JSON.parse(jr.request_details) : (jr.request_details || {});
-    } catch {}
+    } catch { }
     parsedDetails = {
       ...parsedDetails,
       title: finalTitle || parsedDetails.title || finalCategory || 'Facility Service Request',
@@ -1850,6 +2298,14 @@ router.put('/:id/status', async (req, res) => {
       await conn.rollback();
       return res.status(403).json({ message: 'Technicians cannot reassign tickets.' });
     }
+    // Require technician on-site verification before marking Completed
+    if (isTech(role) && targetStatus === 'Completed' && jobRequest.verification_status !== 'verified') {
+      await conn.rollback();
+      return res.status(409).json({
+        message: "Please verify this request in 'View Photo & Verify' before marking it Completed.",
+        code: 'VERIFICATION_REQUIRED',
+      });
+    }
 
     const completedAt = targetStatus === 'Completed' ? new Date() : jobRequest.completed_at;
     let effectiveAssignee = assignedTo !== undefined ? (assignedTo || null) : jobRequest.assigned_to;
@@ -1863,7 +2319,7 @@ router.put('/:id/status', async (req, res) => {
       existingDetails = typeof jobRequest.request_details === 'string'
         ? JSON.parse(jobRequest.request_details)
         : (jobRequest.request_details || {});
-    } catch {}
+    } catch { }
     if (finalMaterials !== null) {
       existingDetails.materialsUsed = finalMaterials;
     }
@@ -1976,16 +2432,6 @@ router.put('/:id/status', async (req, res) => {
     }
 
     await conn.commit();
-    if (targetStatus === 'Completed') {
-      (async () => {
-        try {
-          const requesterEmail = await userEmailById(pool, jobRequest.requester_id);
-          await emailCompleted(requesterEmail, { ticketNo: jobRequest.ticket_no });
-        } catch (e) {
-          console.warn('[Email] status update Completed notification error:', e.message);
-        }
-      })();
-    }
     res.json({ message: `Job request updated to ${targetStatus}.`, status: targetStatus });
   } catch (err) {
     await conn.rollback();
@@ -2019,7 +2465,7 @@ router.put('/:id/signed-form', requireRole('superadmin', 'admin', 'campus_admin'
       existingDetails = typeof jobRequest.request_details === 'string'
         ? JSON.parse(jobRequest.request_details)
         : (jobRequest.request_details || {});
-    } catch {}
+    } catch { }
     if (scanRef) {
       existingDetails.signedFormScanUrl = String(scanRef);
     }
@@ -2038,6 +2484,28 @@ router.put('/:id/signed-form', requireRole('superadmin', 'admin', 'campus_admin'
       entityId: jobRequest.id,
       details: String(scanRef || '').slice(0, 200),
     });
+    if (confirmed !== false) {
+      await notify(
+        conn,
+        jobRequest.requester_id,
+        'Signed Form Confirmed',
+        `The signed QF-PDAS-DC-01 form for ${jobRequest.ticket_no} has been verified and confirmed.`,
+        `/job-requests/${jobRequest.id}`
+      );
+      await notifyApprovers(
+        conn,
+        `Signed Form Verified: ${jobRequest.ticket_no}`,
+        `The signed form for ${jobRequest.ticket_no} has been confirmed and is ready for approval.`,
+        `/job-requests/${jobRequest.id}`
+      );
+      await notifyAdmins(
+        conn,
+        `Signed Form Confirmed: ${jobRequest.ticket_no}`,
+        `The signed form for ${jobRequest.ticket_no} has been verified.`,
+        `/job-requests/${jobRequest.id}`,
+        req.user.id
+      );
+    }
     await conn.commit();
     res.json({ message: confirmed === false ? 'Signed-form confirmation revoked.' : 'Signed form confirmed. The ticket may now proceed to approval.', signedFormConfirmed: confirmed !== false });
   } catch (err) {
@@ -2106,7 +2574,7 @@ router.put('/:id/complete-standard-form', async (req, res) => {
       parsedDetails = typeof ownerRows[0].request_details === 'string'
         ? JSON.parse(ownerRows[0].request_details)
         : (ownerRows[0].request_details || {});
-    } catch {}
+    } catch { }
 
     if (scopeOfWorks) parsedDetails.scopeOfWorks = scopeOfWorks;
     if (description) parsedDetails.description = description;
@@ -2166,7 +2634,7 @@ router.put('/:id/complete-standard-form', async (req, res) => {
         ownerRows[0].status,
         ownerRows[0].status,
         req.user.id,
-        'Follow-up QF-PDAS-DC-01 form submitted by requester. Routed to Admin for electronic approval (Supervisor and Approver notified for information only).'
+        'Follow-up QF-PDAS-DC-01 form submitted by requester. Routed to the PDAS Director for electronic approval (Supervisor and Campus Administrator notified for information only).'
       ]
     );
 
@@ -2174,15 +2642,15 @@ router.put('/:id/complete-standard-form', async (req, res) => {
     await notifySupervisors(
       conn,
       `Follow-up Form Submitted: ${ownerRows[0].ticket_no}`,
-      `${req.user.email} submitted the official follow-up form for resolved urgent incident ${ownerRows[0].ticket_no}. (For information only — routed to Admin for electronic approval).`,
+      `${req.user.email} submitted the official follow-up form for resolved urgent incident ${ownerRows[0].ticket_no}. (For information only — routed to the PDAS Director for electronic approval).`,
       `/supervisor-dashboard`
     );
 
-    // Notify Campus Admin Approvers for information only (no approval required)
+    // Notify Campus Administrator Campus Administrators for information only (no approval required)
     await notifyApprovers(
       conn,
       `Follow-up Form Submitted: ${ownerRows[0].ticket_no}`,
-      `${req.user.email} submitted the official follow-up form for resolved urgent incident ${ownerRows[0].ticket_no}. (For information only — routed to Admin for electronic approval).`,
+      `${req.user.email} submitted the official follow-up form for resolved urgent incident ${ownerRows[0].ticket_no}. (For information only — routed to the PDAS Director for electronic approval).`,
       `/campus-admin-dashboard`
     );
 
@@ -2203,7 +2671,7 @@ router.put('/:id/complete-standard-form', async (req, res) => {
     });
 
     await conn.commit();
-    res.json({ message: 'Follow-up form submitted and routed to Admin for electronic approval.' });
+    res.json({ message: 'Follow-up form submitted and routed to the PDAS Director for electronic approval.' });
   } catch (err) {
     await conn.rollback();
     console.error('complete-standard-form error:', err);
@@ -2214,7 +2682,7 @@ router.put('/:id/complete-standard-form', async (req, res) => {
 });
 
 // PUT /api/job-requests/:id/approve-follow-up
-// Allows PDAS Admin (or Campus Admin) to electronically approve the post-incident follow-up form.
+// Allows PDAS Director (or Campus Administrator) to electronically approve the post-incident follow-up form.
 router.put('/:id/approve-follow-up', requireRole('admin', 'campus_admin'), async (req, res) => {
   let conn;
   try {
@@ -2226,7 +2694,7 @@ router.put('/:id/approve-follow-up', requireRole('admin', 'campus_admin'), async
       return res.status(404).json({ message: 'Job request not found.' });
     }
     const jr = rows[0];
-    const remarks = req.body.remarks || 'Follow-up QF-PDAS-DC-01 form electronically signed by PDAS Admin';
+    const remarks = req.body.remarks || 'Follow-up QF-PDAS-DC-01 form electronically signed by PDAS Director';
 
     await conn.query(
       `UPDATE job_requests SET
@@ -2240,28 +2708,28 @@ router.put('/:id/approve-follow-up', requireRole('admin', 'campus_admin'), async
 
     await conn.query(
       'INSERT INTO job_request_status_history (job_request_id, from_status, to_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)',
-      [req.params.id, jr.status, jr.status, req.user.id, `Follow-up QF-PDAS-DC-01 Form electronically signed by PDAS Admin: ${remarks}`]
+      [req.params.id, jr.status, jr.status, req.user.id, `Follow-up QF-PDAS-DC-01 Form electronically signed by PDAS Director: ${remarks}`]
     );
 
     await notify(
       conn,
       jr.requester_id,
       'Follow-up Form Approved',
-      `Your follow-up QF-PDAS-DC-01 form for ${jr.ticket_no} has been electronically signed by PDAS Admin.`,
+      `Your follow-up QF-PDAS-DC-01 form for ${jr.ticket_no} has been electronically signed by PDAS Director.`,
       `/faculty-staff-portal`
     );
 
     await notifySupervisors(
       conn,
       `Follow-up Form Approved: ${jr.ticket_no}`,
-      `Follow-up form for ${jr.ticket_no} has been electronically signed by PDAS Admin.`,
+      `Follow-up form for ${jr.ticket_no} has been electronically signed by PDAS Director.`,
       `/supervisor-dashboard`
     );
 
     await notifyApprovers(
       conn,
       `Follow-up Form Approved: ${jr.ticket_no}`,
-      `Follow-up form for ${jr.ticket_no} has been electronically signed by PDAS Admin.`,
+      `Follow-up form for ${jr.ticket_no} has been electronically signed by PDAS Director.`,
       `/campus-admin-dashboard`
     );
 
@@ -2312,16 +2780,14 @@ router.put('/:id/replacement-flag', requireRole('maintenance', 'technician', 'ad
       await conn.rollback();
       return res.status(404).json({ message: 'Job request not found.' });
     }
-    // Only PDAS Admin or maintenance personnel can update replacement flags.
+    // Only PDAS Director or maintenance personnel can update replacement flags.
     if (!isPrivileged(req.user.role) && !(isTech(req.user.role) && (Number(jobRequest.assigned_to) === Number(req.user.id) || !jobRequest.assigned_to))) {
       await conn.rollback();
-      return res.status(403).json({ message: 'Only PDAS Admin or maintenance personnel can update replacement flags.' });
+      return res.status(403).json({ message: 'Only PDAS Director or maintenance personnel can update replacement flags.' });
     }
 
     const isOnlyProcurementUpdate = Boolean(procurementStatus && !reason);
-    const resolvedProcurement = procurementStatus
-      ? procurementStatus
-      : (disposition === 'disposal' ? null : (jobRequest.replacement_procurement_status || 'Pending Purchase Request (PR)'));
+    const resolvedProcurement = procurementStatus || jobRequest.replacement_procurement_status || null;
 
     await conn.query(
       `UPDATE job_requests SET
@@ -2399,15 +2865,16 @@ router.put('/:id/archive', requireRole('admin', 'superadmin'), async (req, res) 
       'UPDATE job_requests SET is_archived = TRUE, archived_at = NOW() WHERE id = ?',
       [realId]
     );
+    const refLabel = rows[0].official_tracking_no || rows[0].ticket_no || String(realId);
     await auditLog(conn, {
       actorId: req.user.id,
       action: 'request.archived',
       entity: 'job_request',
       entityId: realId,
-      details: rows[0].official_tracking_no || rows[0].ticket_no || String(realId)
+      details: refLabel
     });
     await conn.commit();
-    res.json({ message: 'Job request moved to long-term archive.' });
+    res.json({ message: `${refLabel} moved to archive.` });
   } catch (err) {
     await conn.rollback();
     console.error('archive error:', err);
@@ -2535,7 +3002,7 @@ router.put('/:id/form-details', requireRole('admin', 'superadmin', 'campus_admin
       existingDetails = typeof jr.request_details === 'string'
         ? JSON.parse(jr.request_details)
         : (jr.request_details || {});
-    } catch {}
+    } catch { }
 
     const patch = req.body || {};
     const allowedKeys = [

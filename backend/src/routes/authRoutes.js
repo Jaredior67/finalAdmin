@@ -6,7 +6,21 @@ import pool from '../config/db.js';
 import { verifyToken, revokeToken, invalidateUserCache } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 import { auditLog } from '../utils/auditLog.js';
-import { sendPasswordResetOtpEmail, sendPasswordResetSuccessEmail } from '../utils/emailService.js';
+import {
+  sendPasswordResetOtpEmail,
+  sendPasswordResetSuccessEmail,
+  emailRegistrationReceived,
+} from '../utils/emailService.js';
+import { notifyUsers } from '../utils/notificationService.js';
+import {
+  validatePhone12,
+  validatePersonName,
+  validateEmail,
+  validateGender,
+  validateIdNumber,
+  validateAge,
+  validatePassword,
+} from '../utils/inputValidation.js';
 
 const router = Router();
 
@@ -14,15 +28,15 @@ const loginLimiter = rateLimit({ windowMs: 60 * 1000, max: 10 });
 const registerLimiter = rateLimit({ windowMs: 60 * 1000, max: 20 });
 const otpLimiter = rateLimit({ windowMs: 60 * 1000, max: 5 });
 
-// Phase 2: password rules — minimum 8 chars with at least one letter and number.
-function passwordError(password) {
-  if (typeof password !== 'string' || password.length < 8) {
-    return 'Password must be at least 8 characters long.';
-  }
-  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-    return 'Password must include at least one letter and one number.';
-  }
-  return null;
+/* Account creation is centralized under the Super Administrator. The legacy
+   self-registration endpoint is kept for compatibility, but it is disabled
+   unless an operator explicitly re-enables it. This keeps the public route
+   from creating accounts while avoiding a destructive removal of old code. */
+const SELF_REGISTRATION_ENABLED = String(process.env.SELF_REGISTRATION_ENABLED || 'false').trim().toLowerCase() === 'true';
+
+// Standard institutional password policy (delegates to shared inputValidation.js)
+function passwordError(password, context = {}) {
+  return validatePassword(password, context);
 }
 
 function jwtSecretOrFail(res) {
@@ -83,9 +97,14 @@ async function registerFailedAttempt(user) {
 }
 
 // POST /api/auth/register
-// Self-registration is allowed strictly for faculty and staff members only.
-// Submissions await PDAS Admin approval.
+// Legacy self-registration endpoint. It is disabled by default because account
+// creation is centralized under the Super Administrator (POST /api/users).
 router.post('/register', registerLimiter, async (req, res) => {
+  if (!SELF_REGISTRATION_ENABLED) {
+    return res.status(403).json({
+      message: 'Self-registration is disabled. Please contact the Super Administrator to have your account created.',
+    });
+  }
   try {
     const {
       firstName,
@@ -114,6 +133,18 @@ router.post('/register', registerLimiter, async (req, res) => {
     if (!idNumber || !String(idNumber).trim()) {
       return res.status(400).json({ message: 'ID number is required.' });
     }
+    const regFieldErr =
+      validatePersonName(firstName, 'First name', { required: true }) ||
+      validatePersonName(middleName, 'Middle name', { required: false }) ||
+      validatePersonName(lastName, 'Last name', { required: true }) ||
+      validateGender(gender, { required: true }) ||
+      validateEmail(email, { required: true }) ||
+      validatePhone12(contactNumber, { required: false, label: 'Contact number' }) ||
+      validateIdNumber(idNumber, { required: true }) ||
+      validateAge(age);
+    if (regFieldErr) {
+      return res.status(400).json({ message: regFieldErr });
+    }
 
     /* Data Privacy Act (RA 10173) consent. Chapter 2 states FixIT "informs users
        at registration, obtains their consent". The column has existed since the
@@ -137,7 +168,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       });
     }
 
-    const weakPassword = passwordError(password);
+    const weakPassword = passwordError(password, { firstName, lastName, email, idNumber });
     if (weakPassword) {
       return res.status(400).json({ message: weakPassword });
     }
@@ -160,7 +191,7 @@ router.post('/register', registerLimiter, async (req, res) => {
 
     if (!['faculty', 'staff'].includes(normalizedRole)) {
       return res.status(403).json({
-        message: 'Self-registration is only available for Faculty and Administrative Staff. Maintenance personnel accounts are issued directly by the PDAS Administrator.',
+        message: 'Self-registration is only available for Faculty and Administrative Staff. Maintenance personnel accounts are issued directly by the PDAS Director.',
       });
     }
 
@@ -216,6 +247,27 @@ router.post('/register', registerLimiter, async (req, res) => {
       details: `${email} → ${normalizedRole}`,
     });
 
+    (async () => {
+      try {
+        const fullName = [firstName, middleName, lastName].filter(Boolean).join(' ').trim();
+        await emailRegistrationReceived(email, { fullName, role: normalizedRole });
+        const [admins] = await pool.query(
+          "SELECT id FROM users WHERE role IN ('superadmin', 'admin') AND status = 'active'"
+        );
+        if (admins.length > 0) {
+          await notifyUsers(
+            pool,
+            admins.map((r) => r.id),
+            `New Account Registration Pending – ${fullName || email}`,
+            `${fullName || email} (${email}) submitted a registration request for the role of ${normalizedRole}.`,
+            '/user-management'
+          );
+        }
+      } catch (e) {
+        console.warn('[Email] POST /auth/register notification error:', e.message);
+      }
+    })();
+
     res.status(201).json({
       message: 'Registration submitted. PDAS will review it.',
       id: result.insertId,
@@ -270,10 +322,78 @@ router.get('/registration-status', registerLimiter, async (req, res) => {
   }
 });
 
+async function buildUserProfilePayload(rawUser) {
+  const user = { ...rawUser };
+  delete user.password_hash;
+  const isSup = Boolean(user.is_supervisor || user.role === 'supervisor');
+  user.is_supervisor = isSup ? 1 : 0;
+  user.isSupervisor = isSup;
+  user.firstName = user.first_name || '';
+  user.middleName = user.middle_name || '';
+  user.lastName = user.last_name || '';
+  user.extName = user.ext_name || '';
+  user.idNumber = user.id_number || user.idNumber || '';
+  user.avatarUrl = user.id_photo_url || user.avatarUrl || '';
+  user.academicRank = user.academic_rank || '';
+  user.roleTitle = user.role_title || '';
+  user.contactNumber = user.contact_number || '';
+  user.phone = user.contact_number || '';
+  user.availabilityStatus = user.availability_status || 'available';
+  user.specialization = ['maintenance', 'technician'].includes(String(user.role || '').toLowerCase())
+    ? (user.specialization || '')
+    : '';
+  user.termStartYear = user.term_start_year ?? null;
+  user.termEndYear = user.term_end_year ?? null;
+  user.altEmail = user.alt_email || '';
+  user.bio = user.bio || '';
+  user.avatarColor = user.avatar_color || '';
+  const computedName = [user.first_name, user.middle_name, user.last_name, user.ext_name].filter(Boolean).join(' ').trim();
+  user.name = computedName || user.email;
+
+  // Resolve explicitly assigned immediate supervisor(s) (never guess by department)
+  const [assignedSupRows] = await pool.query(
+    `SELECT DISTINCT s.id, s.first_name, s.middle_name, s.last_name, s.ext_name, s.department, s.office, s.email
+     FROM users s
+     WHERE s.status = 'active'
+       AND s.is_supervisor = 1
+       AND s.id <> ?
+       AND (
+         s.id IN (SELECT supervisor_id FROM user_supervisors WHERE user_id = ?)
+         OR s.id = ?
+       )
+     ORDER BY s.last_name ASC, s.first_name ASC`,
+    [user.id, user.id, user.supervisor_id || 0]
+  );
+  user.assignedSupervisors = assignedSupRows.map((s) => ({
+    id: s.id,
+    name: [s.first_name, s.middle_name, s.last_name, s.ext_name].filter(Boolean).join(' ').trim(),
+    department: s.department || '',
+    office: s.office || '',
+    email: s.email || '',
+  }));
+  user.assignedSupervisor = user.assignedSupervisors.length === 1 ? user.assignedSupervisors[0].name : null;
+  user.supervisor_id = user.assignedSupervisors.length > 0 ? user.assignedSupervisors[0].id : null;
+  user.supervisorName = user.assignedSupervisor;
+  user.immediateSupervisor = user.assignedSupervisor;
+  return user;
+}
+
+async function buildAuthSessionResponse(rawUser, secret, rememberMe = false) {
+  const user = await buildUserProfilePayload(rawUser);
+
+  const token = jwt.sign(
+    { id: user.id, role: user.role, email: user.email, jti: crypto.randomUUID() },
+    secret,
+    { expiresIn: rememberMe ? '30d' : (process.env.JWT_EXPIRES_IN || '8h') }
+  );
+
+  return { token, user };
+}
+
 // POST /api/auth/login
 router.post('/login', loginLimiter, async (req, res) => {
   try {
-    const { email, password, role } = req.body;
+    const { email, password, role, rememberMe } = req.body;
     if (!email || !password) {
       return res.status(400).json({ message: 'email and password are required.' });
     }
@@ -336,53 +456,48 @@ router.post('/login', loginLimiter, async (req, res) => {
 
     const secret = jwtSecretOrFail(res);
     if (!secret) return;
-    const token = jwt.sign(
-      { id: user.id, role: user.role, email: user.email },
-      secret,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '8h' }
-    );
-
-    delete user.password_hash;
-    const isSup = Boolean(user.is_supervisor || user.role === 'supervisor');
-    user.is_supervisor = isSup ? 1 : 0;
-    user.isSupervisor = isSup;
-    user.firstName = user.first_name;
-    user.middleName = user.middle_name;
-    user.lastName = user.last_name;
-    user.extName = user.ext_name;
-    user.idNumber = user.id_number || user.idNumber || '';
-    user.avatarUrl = user.id_photo_url || user.avatarUrl || '';
-    user.academicRank = user.academic_rank || null;
-    user.name = user.name || [user.first_name, user.middle_name, user.last_name, user.ext_name].filter(Boolean).join(' ').trim() || user.email;
-
-    // Resolve assigned immediate supervisor
-    user.assignedSupervisor = null;
-    if (user.supervisor_id) {
-      const [supRows] = await pool.query(
-        "SELECT id, first_name, middle_name, last_name, ext_name FROM users WHERE id = ?",
-        [user.supervisor_id]
-      );
-      if (supRows[0]) {
-        user.assignedSupervisor = [supRows[0].first_name, supRows[0].middle_name, supRows[0].last_name, supRows[0].ext_name].filter(Boolean).join(' ').trim();
-      }
-    }
-    if (!user.assignedSupervisor && user.department) {
-      const [deptSups] = await pool.query(
-        "SELECT id, first_name, middle_name, last_name, ext_name FROM users WHERE (is_supervisor = 1 OR role = 'supervisor') AND status = 'active' AND department = ? LIMIT 1",
-        [user.department]
-      );
-      if (deptSups[0]) {
-        user.assignedSupervisor = [deptSups[0].first_name, deptSups[0].middle_name, deptSups[0].last_name, deptSups[0].ext_name].filter(Boolean).join(' ').trim();
-        user.supervisor_id = deptSups[0].id;
-      }
-    }
-    user.supervisorName = user.assignedSupervisor;
-    user.immediateSupervisor = user.assignedSupervisor;
-
-    res.json({ token, user });
+    const session = await buildAuthSessionResponse(user, secret, Boolean(rememberMe));
+    res.json(session);
   } catch (err) {
     console.error('POST /auth/login error:', err);
     res.status(500).json({ message: 'Login failed.' });
+  }
+});
+
+// GET /api/auth/me — returns the authoritative MySQL profile for the active token
+// so page reloads, browser restarts, and cross-tab updates always reflect saved changes.
+router.get('/me', verifyToken, async (req, res) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM users WHERE id = ? AND status = ? LIMIT 1', [req.user.id, 'active']);
+    const freshUser = rows[0];
+    if (!freshUser) {
+      return res.status(401).json({ message: 'Account is no longer active.' });
+    }
+    const user = await buildUserProfilePayload(freshUser);
+    res.json({ user });
+  } catch (err) {
+    console.error('GET /auth/me error:', err);
+    res.status(500).json({ message: 'Failed to load profile.' });
+  }
+});
+
+// POST /api/auth/session-token — mints a fresh tab-specific JWT from an active session
+// so Remember Me sessions across browser restarts stay isolated per tab.
+router.post('/session-token', verifyToken, async (req, res) => {
+  try {
+    const secret = jwtSecretOrFail(res);
+    if (!secret) return;
+    const [rows] = await pool.query('SELECT * FROM users WHERE id = ? AND status = ?', [req.user.id, 'active']);
+    const freshUser = rows[0];
+    if (!freshUser) {
+      return res.status(401).json({ message: 'Account is no longer active.' });
+    }
+    const rememberMe = Boolean(req.body?.rememberMe);
+    const session = await buildAuthSessionResponse(freshUser, secret, rememberMe);
+    res.json(session);
+  } catch (err) {
+    console.error('POST /auth/session-token error:', err);
+    res.status(500).json({ message: 'Failed to refresh session token.' });
   }
 });
 
@@ -429,21 +544,32 @@ router.put('/password', verifyToken, async (req, res) => {
   if (!currentPassword || !newPassword) {
     return res.status(400).json({ message: 'currentPassword and newPassword are required.' });
   }
-  if (String(newPassword).length < 8) {
-    return res.status(400).json({ message: 'The new password must be at least 8 characters.' });
-  }
   if (String(newPassword).length > 200) {
     return res.status(400).json({ message: 'The new password must be 200 characters or fewer.' });
   }
   if (currentPassword === newPassword) {
     return res.status(400).json({ message: 'The new password must be different from the current one.' });
   }
+  const pwPolicyErr = passwordError(newPassword, { email: req.user?.email });
+  if (pwPolicyErr) {
+    return res.status(400).json({ message: pwPolicyErr });
+  }
 
   try {
-    const [rows] = await pool.query('SELECT id, password_hash FROM users WHERE id = ?', [req.user.id]);
+    const [rows] = await pool.query('SELECT id, first_name, last_name, email, id_number, password_hash FROM users WHERE id = ?', [req.user.id]);
     const user = rows[0];
     if (!user) {
       return res.status(404).json({ message: 'Account not found.' });
+    }
+
+    const userPwErr = passwordError(newPassword, {
+      firstName: user.first_name,
+      lastName: user.last_name,
+      email: user.email,
+      idNumber: user.id_number,
+    });
+    if (userPwErr) {
+      return res.status(400).json({ message: userPwErr });
     }
 
     const matches = await bcrypt.compare(currentPassword, user.password_hash);
@@ -634,7 +760,7 @@ router.post('/verify-reset-password', otpLimiter, async (req, res) => {
   if (!otp || String(otp).trim().length !== 6) {
     return res.status(400).json({ message: 'A 6-digit verification code is required.' });
   }
-  const pwErr = passwordError(newPassword);
+  const pwErr = passwordError(newPassword, { email });
   if (pwErr) {
     return res.status(400).json({ message: pwErr });
   }

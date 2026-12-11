@@ -111,7 +111,7 @@ await check('the Admin dashboard imports and mounts the shared flow', async () =
   }
   if (!/<RequestIntakePanel/.test(adminSrc)) throw new Error('the panel is not used');
 });
-await check('the Approver dashboard imports and mounts the shared flow', async () => {
+await check('the Campus Administrator dashboard imports and mounts the shared flow', async () => {
   if (!/useRequestIntake/.test(approverSrc)) throw new Error('useRequestIntake is not used');
   if (!/<RequestIntake intake=\{intake\}/.test(approverSrc)) {
     throw new Error('the dialogs host is not mounted');
@@ -241,17 +241,13 @@ await check('the Faculty portal renders neither entry button', async () => {
   }
 });
 
-console.log('\nNew Request opens an overlay, never a route');
-await check('"New Request" opens the chooser overlay rather than a route', async () => {
-  if (!/isOpen=\{intake\.isChooserOpen\}/.test(intakeSrc)) {
-    throw new Error('RequestIntake does not mount the chooser overlay');
+console.log('\nNew Request opens the standard form directly, never a route or urgent split');
+await check('"New Request" opens the Standard Job Request form directly (no urgent option)', async () => {
+  if (/Report Urgent Issue/.test(intakeSrc)) {
+    throw new Error('Report Urgent Issue should be removed');
   }
-  if (!/onClick=\{intake\.openChooser\}/.test(intakeSrc)) {
-    throw new Error('the New Request button does not open the chooser');
-  }
-  // Choosing a type must swap this overlay for that form, not stack them.
-  if (!/setIsChooserOpen\(false\)/.test(intakeSrc)) {
-    throw new Error('opening a form does not close the chooser');
+  if (!/onClick=\{intake\.openChooser\}/.test(intakeSrc) || !/openStandard\(\{ autoScan: false \}\)/.test(intakeSrc)) {
+    throw new Error('the New Request button must open the standard form directly');
   }
 });
 
@@ -307,15 +303,12 @@ await check('the shared builder never overrides DataContext-derived fields', asy
     throw new Error('ExecutiveDashboard still forces urgentPendingStandardForm: false');
   }
 });
-await check('both entry paths produce the same payload shape', async () => {
-  // Standard and urgent must both go through buildRequisitionPayload, or the
-  // record drifts again.
-  const calls = (intakeSrc.match(/buildRequisitionPayload\(/g) || []).length;
-  if (calls < 2) {
-    throw new Error(`buildRequisitionPayload is called ${calls}x â€” urgent and standard must both use it`);
+await check('the standard entry path produces the shared payload shape', async () => {
+  if (!/submitStandard[\s\S]*buildRequisitionPayload/.test(intakeSrc)) {
+    throw new Error('the standard path does not use the shared payload builder');
   }
-  if (!/submitUrgent[\s\S]*buildRequisitionPayload/.test(intakeSrc)) {
-    throw new Error('the urgent path does not use the shared payload builder');
+  if (/submitUrgent/.test(intakeSrc)) {
+    throw new Error('submitUrgent should be removed');
   }
 });
 

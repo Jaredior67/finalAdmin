@@ -111,7 +111,6 @@ export const LoginModal = () => {
                     color: email === p.email ? '#001f9c' : '#334155'
                   }}
                 >
-                  <span style={{ fontSize: '15px' }}>{p.iconText}</span>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%' }}>
                     {p.roleName || p.title}
                   </span>

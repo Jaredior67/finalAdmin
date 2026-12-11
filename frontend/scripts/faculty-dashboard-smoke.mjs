@@ -212,18 +212,21 @@ check('only this user\'s requests are counted', () => {
     throw new Error("another user's request leaked into the dashboard");
   }
 });
-check('tile counts are correct for the seeded data', () => {
+check('tile counts are correct for the seeded data and no Urgent label renders', () => {
   // 3 of mine are filed: 2 open (1 ongoing + 1 pending), 1 pending review,
-  // 1 urgent open, 1 completed.
+  // 1 ongoing work, 1 completed.
   const expect = [
     ['Open Requests', 2],
     ['Pending Review', 1],
-    ['Urgent Priority', 1],
+    ['Ongoing Work', 1],
     ['Completed', 1]
   ];
   for (const [label, count] of expect) {
     const re = new RegExp(`${label}</div><div[^>]*>${count}<`);
     if (!re.test(withRows)) throw new Error(`${label} should read ${count}`);
+  }
+  if (/Urgent Priority|Active Urgent/i.test(withRows)) {
+    throw new Error('Urgent labels must not appear on FacultyStaffDashboard');
   }
 });
 

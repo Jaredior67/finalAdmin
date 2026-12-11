@@ -176,41 +176,43 @@ check('status slugs normalise', () => {
 check('saved view filters partition the queue', () => {
   const q = buildMyQueue(tickets, { name: 'Mark Villanueva' });
   const counts = QUEUE_VIEWS.map((v) => q.filter(v.filter).length);
-  // urgent=1 (R-1 Urgent), in-progress=1 (R-1), completed=1 (R-3), all=2
+  // in-progress=1 (R-1), completed=1 (R-3), all=2
   const map = Object.fromEntries(QUEUE_VIEWS.map((v, i) => [v.id, counts[i]]));
   if (map.all !== 2) throw new Error(`all=${map.all}, expected 2`);
-  if (map.urgent !== 1) throw new Error(`urgent=${map.urgent}, expected 1`);
   if (map['in-progress'] !== 1) throw new Error(`in-progress=${map['in-progress']}, expected 1`);
   if (map.completed !== 1) throw new Error(`completed=${map.completed}, expected 1`);
+  if ('urgent' in map) throw new Error('urgent view should be removed');
 });
 
 console.log('\npage renders (active tab + legacy deep links)');
 for (const tab of ['tech-tasks', 'tech-emergency', 'tech-history']) {
   check(`tab "${tab}"`, () => {
     const html = render(tab);
-    const expectedTitle = tab === 'tech-history' ? 'Request History' : 'Maintenance Work Queue';
-    if (!html.includes(expectedTitle)) throw new Error('page did not render');
+    const expectedCrumb = tab === 'tech-history' ? 'Request History' : 'Work Queue';
+    if (!html.includes(expectedCrumb)) throw new Error('page did not render');
     if (!html.includes('Field Operations')) throw new Error('breadcrumb missing');
   });
 }
 
-console.log('\nall six toolbar controls on one row');
-check('search, category, urgency, status, staff, sort', () => {
+console.log('\nall toolbar filter controls on one row (search lives in the queue toolbar)');
+check('category, urgency, status, staff, sort (without duplicate queue-search)', () => {
   const html = render('tech-tasks');
-  for (const id of ['queue-search', 'queue-category', 'queue-urgency', 'queue-status', 'queue-staff', 'queue-sort']) {
+  for (const id of ['queue-category', 'queue-urgency', 'queue-status', 'queue-staff', 'queue-sort']) {
     if (!html.includes(`id="${id}"`)) throw new Error(`missing control #${id}`);
   }
+  if (html.includes('id="queue-search"')) throw new Error('duplicate #queue-search input should not be rendered');
   if (!html.includes('class="queue-toolbar"')) throw new Error('toolbar wrapper missing');
 });
 
-console.log('\nqueue cards double as the view switcher');
-check('four saved views with live counts', () => {
+console.log('\nthe toolbar carries the view switcher');
+check('four saved views are selectable from the toolbar', () => {
   const html = render('tech-tasks');
+  if (!html.includes('id="queue-view"')) throw new Error('no view select in the toolbar');
   for (const v of QUEUE_VIEWS) {
-    if (!html.includes(`queue-tab-${v.id}`)) throw new Error(`missing view card "${v.id}"`);
+    if (!html.includes(`value="${v.id}"`)) throw new Error(`missing view option "${v.id}"`);
   }
-  if (!html.includes('role="tablist"')) throw new Error('view cards are not a tablist');
-  if (!html.includes('role="tabpanel"')) throw new Error('no tabpanel for the shared list');
+  if (html.includes('role="tablist"')) throw new Error('the old card switcher is back');
+  if (!html.includes('id="work-queue-panel"')) throw new Error('the queue panel lost its anchor');
 });
 
 console.log('\nwork order card content');

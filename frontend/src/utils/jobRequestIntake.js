@@ -102,7 +102,7 @@ export const requesterDisplayName = (requester = {}) => {
    --------------------------------------------------------------------------- */
 export function buildRequisitionPayload({
   form = {},
-  requestType = 'Standard Request',
+  requestType: _requestType = 'Standard Request',
   urgency,
   requester = {},
   office = '',
@@ -110,7 +110,6 @@ export function buildRequisitionPayload({
   photoUrl = ''
 }) {
   const finalUrgency = urgency || form.urgency || 'Low';
-  const isUrgent = /high|urgent|emergency|critical/i.test(String(finalUrgency)) || requestType === 'Urgent Request';
 
   // The overlay always returns the three location parts alongside the composed
   // string, so a scanned room arrives here already split out.
@@ -156,6 +155,7 @@ export function buildRequisitionPayload({
     isStandardFormFilled: true,
 
     immediateSupervisor: form.immediateSupervisor || '',
+    supervisorId: form.supervisorId ?? null,
     scopeOfWorks: form.scopeOfWorks || buildScopeOfWorks(category, description),
     actionTaken: form.actionTaken || {
       endorsedDesignTeam: { checked: false },

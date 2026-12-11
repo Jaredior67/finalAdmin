@@ -182,11 +182,10 @@ check('an empty row collapses to a single card', () => {
 
 console.log('\nevery role gets its own chart set');
 const expected = {
-  'views/admin/ExecutiveDashboard.jsx': ['Pipeline by Status', 'Monthly Volume', 'Workload by Category'],
+  'views/admin/ExecutiveDashboard.jsx': ['Requests by Status', 'Monthly Volume', 'Workload by Category'],
   'views/campusAdmin/CampusAdminDashboard.jsx': ['Final Action Record', 'Awaiting Signature by Urgency', 'Awaiting Signature by Category'],
   'views/faculty/FacultyStaffDashboard.jsx': ['My Requests by Status', 'My Requests by Urgency', 'Filed by Month'],
-  'views/supervisor/SupervisorDashboard.jsx': ['Endorsement Record', 'Endorsements by Urgency', 'Endorsements by Category'],
-  'views/maintenance/WorkQueue.jsx': ['Work Order Priority', 'Work Order Status', 'Work Orders by Category']
+  'views/supervisor/SupervisorDashboard.jsx': ['Endorsement Record', 'Endorsements by Urgency', 'Endorsements by Category']
 };
 const sourceOf = (rel) => fs.readFileSync(path.join(src, ...rel.split('/')), 'utf8');
 /* Only the titles inside <ChartsRow> count — these files carry other title=
@@ -216,6 +215,11 @@ for (const [rel, want] of Object.entries(expected)) {
 check('no two roles share the same chart set', () => {
   if (seen.size !== Object.keys(expected).length) {
     throw new Error(`${Object.keys(expected).length - seen.size} role(s) reused another role's charts`);
+  }
+});
+check('the work queue leaves statistics to the dashboard', () => {
+  if (/<ChartsRow/.test(sourceOf('views/maintenance/WorkQueue.jsx'))) {
+    throw new Error('the work queue reintroduced the dashboard chart row');
   }
 });
 

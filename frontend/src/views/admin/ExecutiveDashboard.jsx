@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import {
   ArrowRight,
+  Archive,
   CheckCircle,
-  CheckCircle2,
   Clock,
   ChevronRight,
   Eye,
   Calendar,
   Activity,
-  ClipboardList
+  ClipboardList,
+  RotateCcw
 } from 'lucide-react';
 import { useData, toLocalISODate } from '../../context/DataContext';
 import { apiGetPreventiveSchedules, apiGetAuditLog } from '../../backend/api';
@@ -16,6 +17,7 @@ import { useAuth } from '../../context/AuthContext';
 import { StatusBadge, UrgencyBadge, CategoryPill } from '../../components/common/StatusBadge';
 import { PageHeader } from '../../components/common/PageHeader';
 import { formatHeaderDate, formatTicketDate } from '../../components/common/TimeGreeting';
+import { getFirstName } from '../../utils/greeting';
 import {
   useRequestIntake,
   RequestIntake,
@@ -23,58 +25,63 @@ import {
   RequestIntakePanel
 } from '../../components/common/RequestIntake';
 import { ChartsRow, DonutCard, BarCard, ColumnCard } from '../../components/common/DashboardCharts';
-import { PageTransition } from '../../components/common/PageTransition';
 import { DashboardSkeleton, useDelayedLoading } from '../../components/common/Skeleton';
+import { SafetyHazardBanner } from '../../components/common/SafetyHazardBanner';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { JobRequestReviewModal } from '../../components/admin/JobRequestReviewModal';
+import { matchesTicketSearch, getRequestTrackingStage } from '../../utils/requestTracking';
+import { isOperationalActivity, formatRecentActivity, formatRelativeTime } from '../../utils/activityFeed';
 
 
 
 export const ExecutiveDashboard = ({ onNavigate }) => {
   const { currentUser } = useAuth();
-  const { 
-    requisitions = [], 
-    totalRequisitions = 0, 
-    pendingApprovals = 0, 
-    ongoingWorkOrders = 0,
-    completedRepairs = 0,
-    ticketSearch: searchTerm,
+  const {
+    setTicketSearch,
+    requisitions = [],
+    ticketSearch = '',
     calendarEvents = [],
-    evaluations = [],
-    setFocusedTicketRef,
+    unarchiveRequisition,
+    archiveRequisition,
     isLoadingRequisitions
   } = useData();
+  const searchTerm = ticketSearch;
   const showSkeleton = useDelayedLoading(isLoadingRequisitions && requisitions.length === 0);
 
-    const [dispatchMessage, setDispatchMessage] = useState('');
+  const [dispatchMessage, setDispatchMessage] = useState('');
+  const [undoBannerAction, setUndoBannerAction] = useState(null);
   const [filterCategory, setFilterCategory] = useState('all');
+  const [selectedReq, setSelectedReq] = useState(null);
+  const [archiveTarget, setArchiveTarget] = useState(null);
+  const [isArchiving, setIsArchiving] = useState(false);
 
-  
+
   // Filing a request is the same flow every other account gets: the same two
   // buttons, the same QF-PDAS-DC-01 form, the same urgent fast path and the same
   // print sheet. Only the requester's identity differs.
   const intake = useRequestIntake({
     requester: {
+      ...(currentUser || {}),
       name: currentUser?.name || '',
       email: currentUser?.email || '',
       role: 'Admin',
       department: currentUser?.department || 'PDAS Office',
-      phone: currentUser?.phone || '',
+      phone: currentUser?.contactNumber || currentUser?.phone || '',
       idNumber: currentUser?.idNumber || ''
     },
     onFiled: (created) => {
       if (!created) return;
       setDispatchMessage(
-        `${created.requestType} ${created.id} filed. Tracking PENDING, issued when the work order is assigned, after final approval. ` +
-        'Request has entered the electronic approval workflow.'
+        `Request ${created.id} submitted. A tracking number will be issued after final approval.`
       );
     }
   });
 
-  // Filtered recent requests (most recent first)
+  // Filtered open requests (active, non-terminal only)
   const filteredRequisitions = requisitions.filter(req => {
-    const matchesSearch = 
-      String(req.controlNo || req.id).toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (req.location && req.location.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (req.title && req.title.toLowerCase().includes(searchTerm.toLowerCase()));
+    if (req.isArchived) return false;
+    if (req.status === 'Completed' || req.status === 'Rejected' || req.status === 'Draft') return false;
+    const matchesSearch = matchesTicketSearch(req, searchTerm);
     const matchesCat = filterCategory === 'all' || (req.category && req.category.toLowerCase().includes(filterCategory.toLowerCase()));
     return matchesSearch && matchesCat;
   }).sort((a, b) => {
@@ -131,57 +138,22 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
     .sort((a, b) => a.date.localeCompare(b.date))
     .slice(0, 4));
 
-  // Live recent activity feed (MySQL audit_log)
+  // Live recent activity feed (MySQL audit_log, filtered to operational events only)
   const [recentActivities, setRecentActivities] = useState([]);
   useEffect(() => {
     let cancelled = false;
-    apiGetAuditLog(5)
-      .then(rows => { if (!cancelled) setRecentActivities(Array.isArray(rows) ? rows : []); })
+    apiGetAuditLog(30)
+      .then(rows => {
+        if (!cancelled) {
+          const clean = (Array.isArray(rows) ? rows : [])
+            .filter(isOperationalActivity)
+            .slice(0, 5);
+          setRecentActivities(clean);
+        }
+      })
       .catch(() => { if (!cancelled) setRecentActivities([]); });
     return () => { cancelled = true; };
   }, [requisitions]);
-
-  const timeAgo = (dateStr) => {
-    if (!dateStr) return '';
-    const diffSec = Math.floor((new Date() - new Date(dateStr)) / 1000);
-    if (isNaN(diffSec) || diffSec < 60) return 'Just now';
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
-    const diffHours = Math.floor(diffMin / 60);
-    if (diffHours < 24) return `${diffHours}h ago`;
-    const diffDays = Math.floor(diffHours / 24);
-    return `${diffDays}d ago`;
-  };
-
-  const formatActivityLabel = (item) => {
-    const actor = item.actor_name || 'System';
-    const target = item.ticket_no || item.official_tracking_no || item.details || '';
-    switch (item.action) {
-      case 'request.submitted':
-        return { text: target ? `New request filed: ${target}` : 'New request filed', sub: `By ${actor}` };
-      case 'request.supervisor.approved':
-        return { text: target ? `Supervisor endorsed: ${target}` : 'Request endorsed by supervisor', sub: `By ${actor}` };
-      case 'request.supervisor.returned':
-        return { text: target ? `Supervisor returned: ${target}` : 'Request returned by supervisor', sub: `By ${actor}` };
-      case 'request.admin.approved':
-        return { text: target ? `Admin approved: ${target}` : 'Request approved by admin', sub: `By ${actor}` };
-      case 'request.admin.returned':
-        return { text: target ? `Admin returned: ${target}` : 'Request returned by admin', sub: `By ${actor}` };
-      case 'request.approver.approved':
-        return { text: target ? `Final approval granted: ${target}` : 'Final approval granted', sub: `By ${actor}` };
-      case 'request.approver.rejected':
-        return { text: target ? `Request rejected: ${target}` : 'Request rejected', sub: `By ${actor}` };
-      case 'request.assigned':
-        return { text: target ? `Assigned to technician: ${target}` : 'Technician assigned', sub: `By ${actor}` };
-      case 'request.completed':
-      case 'request.status_change':
-        return { text: target ? `Status updated: ${target}` : 'Status updated', sub: `By ${actor}` };
-      default: {
-        const cleanAction = (item.action || 'system.event').replace(/^request\./, '').replace(/_/g, ' ');
-        return { text: target ? `${target} — ${cleanAction}` : cleanAction, sub: `By ${actor}` };
-      }
-    }
-  };
 
   const statusToTab = (status) => {
     switch (status) {
@@ -210,27 +182,55 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
   };
 
   const handleOpenDetail = (req) => {
-    // Dashboard Manage opens the full approver-style review modal on the
-    // Job Requests tab: jump there and deep-open this exact ticket.
-    if (setFocusedTicketRef) setFocusedTicketRef(req.controlNo || req.ticket_no || req.id);
-    const targetStatus = statusToTab(req?.status);
-    if (onNavigate) onNavigate('job-requests', targetStatus);
+    setSelectedReq(req);
+  };
+
+  const handleArchiveRequest = async () => {
+    if (!archiveTarget) return;
+    const targetId = archiveTarget.id_raw ?? archiveTarget.id;
+    const label = archiveTarget.controlNo || archiveTarget.ticket_no || targetId;
+    setIsArchiving(true);
+    try {
+      const ok = await archiveRequisition(targetId, { skipUndo: true });
+      if (ok) {
+        setDispatchMessage(`${label} moved to archive.`);
+        setUndoBannerAction(() => async () => {
+          const restored = await unarchiveRequisition(targetId, { skipUndo: true, label });
+          if (restored) setDispatchMessage(`${label} restored from archive.`);
+        });
+      }
+    } finally {
+      setIsArchiving(false);
+      setArchiveTarget(null);
+    }
+  };
+
+  const hasOpenFilters = filterCategory !== 'all' || Boolean(String(searchTerm || '').trim());
+  const handleClearOpenFilters = () => {
+    setFilterCategory('all');
+    if (setTicketSearch) setTicketSearch('');
   };
 
   if (showSkeleton) {
-    return <PageTransition><DashboardSkeleton /></PageTransition>;
+    return <DashboardSkeleton />;
   }
 
   return (
-    <PageTransition>
     <div className="admin-dashboard" style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingTop: '16px', fontFamily: "'Inter', Verdana, Geneva, Tahoma, sans-serif" }}>
 
       {/* Page Header */}
       <PageHeader
         breadcrumbs={['PDAS Administration', 'Overview']}
-        title={`Welcome, ${currentUser?.name || 'System Administrator'}`}
-        description={`Physical Development & Auxiliary Services · ${formattedDate}`}
+        title={`Welcome, ${getFirstName(currentUser, 'PDAS Director')}`}
+        description={`Planning, Development, and Auxiliary Services · ${formattedDate}`}
         action={<RequestIntakeActions intake={intake} />}
+      />
+
+      <SafetyHazardBanner
+        requisitions={requisitions}
+        calendarEvents={calendarEvents}
+        onViewUrgent={() => onNavigate && onNavigate('job-requests', 'all')}
+        onViewPreventive={() => onNavigate && onNavigate('preventive-calendar')}
       />
 
       {/* Success Notification Banner */}
@@ -253,7 +253,23 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
             <CheckCircle size={20} />
             <span>{dispatchMessage}</span>
           </div>
-          <button onClick={() => setDispatchMessage('')} style={{ background: 'none', border: 'none', color: '#047857', cursor: 'pointer', fontSize: '13px' }}>Dismiss</button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {undoBannerAction && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const fn = undoBannerAction;
+                  setUndoBannerAction(null);
+                  await fn();
+                }}
+                style={{ background: '#047857', color: '#ffffff', border: 'none', fontWeight: '700' }}
+              >
+                Undo
+              </button>
+            )}
+            <button onClick={() => { setDispatchMessage(''); setUndoBannerAction(null); }} style={{ background: 'none', border: 'none', color: '#047857', cursor: 'pointer', fontSize: '13px' }}>Dismiss</button>
+          </div>
         </div>
       )}
 
@@ -275,6 +291,7 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
       {/* Statistics — clicking a donut segment, bar, or status tile navigates to the matching filter. */}
       {/* ── KPI Summary Tiles (Consistent 4px Left Accent Bar Layout) ── */}
       <div
+        className="role-kpi-grid"
         role="region"
         aria-label="Executive KPI Overview"
         style={{
@@ -315,13 +332,10 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
             onClick: () => onNavigate && onNavigate('job-requests', 'completed')
           },
           {
-            label: 'CSM Response Rate',
-            value:
-              chartScope.filter(r => r.status === 'Completed').length > 0 && (evaluations?.length || 0) > 0
-                ? `${Math.round(((evaluations?.length || 0) / chartScope.filter(r => r.status === 'Completed').length) * 100)}%`
-                : '—',
+            label: 'Replacement / Disposal',
+            value: chartScope.filter(r => r.replacementFlag?.isFlagged || r.maintenanceFlag?.type === 'Disposal').length,
             accent: '#d97706',
-            onClick: () => onNavigate && onNavigate('analytics-reports')
+            onClick: () => onNavigate && onNavigate('replacement-requests')
           }
         ].map((tile) => (
           <button
@@ -357,15 +371,20 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
 
       <ChartsRow isEmpty={chartScope.length === 0}>
         <DonutCard
-          title="Pipeline by Status"
+          title="Requests by Status"
           icon="status"
           list={chartScope}
           pick={(r) => r.status}
           palette="status"
           unit="REQUESTS"
           showLegend={false}
+          onCardClick={() => {
+            try { sessionStorage.removeItem('fixit_job_request_category'); } catch { }
+            if (onNavigate) onNavigate('job-requests', 'all');
+          }}
           onSegmentClick={(label) => {
-            onNavigate && onNavigate('job-requests', statusToTab(label));
+            try { sessionStorage.removeItem('fixit_job_request_category'); } catch { }
+            if (onNavigate) onNavigate('job-requests', statusToTab(label));
           }}
           footer={
             <div style={{
@@ -378,9 +397,9 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               fontSize: '11.5px',
               color: '#64748b'
             }}>
-              <span>Active Pipeline:</span>
+              <span>Open Requests:</span>
               <span style={{ fontWeight: '700', color: '#0f172a' }}>
-                {chartScope.filter(r => r.status !== 'Completed' && r.status !== 'Rejected').length} active requests
+                {chartScope.filter(r => r.status !== 'Completed' && r.status !== 'Rejected').length}
               </span>
             </div>
           }
@@ -394,6 +413,16 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
           pick={(r) => r.status}
           palette="status"
           totalLabel="requests filed in this window"
+          onCardClick={() => { if (onNavigate) onNavigate('analytics-reports'); }}
+          onColumnClick={(col) => {
+            if (!onNavigate) return;
+            if (col?.value > 0) {
+              try { sessionStorage.removeItem('fixit_job_request_category'); } catch { }
+              onNavigate('job-requests', 'all');
+            } else {
+              onNavigate('analytics-reports');
+            }
+          }}
           footer={
             <div style={{
               marginTop: '10px',
@@ -405,9 +434,9 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               fontSize: '11.5px',
               color: '#64748b'
             }}>
-              <span>Average Intake:</span>
+              <span>Monthly Average:</span>
               <span style={{ fontWeight: '700', color: '#0f172a' }}>
-                {(chartScope.length / 6).toFixed(1)} requests / mo
+                {(chartScope.length / 6).toFixed(1)} / mo
               </span>
             </div>
           }
@@ -420,7 +449,17 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
           colorPick={(r) => r.status}
           colorPalette="status"
           totalLabel="requests filed"
-          onBarClick={() => { onNavigate && onNavigate('job-requests', 'all'); }}
+          onCardClick={() => {
+            try { sessionStorage.removeItem('fixit_job_request_category'); } catch { }
+            if (onNavigate) onNavigate('job-requests', 'all');
+          }}
+          onBarClick={(cat) => {
+            try {
+              if (cat) sessionStorage.setItem('fixit_job_request_category', cat);
+              else sessionStorage.removeItem('fixit_job_request_category');
+            } catch { }
+            if (onNavigate) onNavigate('job-requests', 'all');
+          }}
           footer={
             <div style={{
               marginTop: '10px',
@@ -432,46 +471,40 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               fontSize: '11.5px',
               color: '#64748b'
             }}>
-              <span>Categorized Services:</span>
+              <span>Categories:</span>
               <span style={{ fontWeight: '700', color: '#0f172a' }}>
-                {new Set(chartScope.map(r => r.category || 'General')).size} disciplines
+                {new Set(chartScope.map(r => r.category || 'General')).size}
               </span>
             </div>
           }
         />
       </ChartsRow>
 
-      {/* ── Needs Your Attention Section (Matching Prototype) ── */}
-      <div style={{
-        background: '#fffdf0',
-        border: '1.5px solid #fde68a',
-        borderRadius: '14px',
-        padding: '18px 20px',
-        boxShadow: 'var(--shadow-subtle)'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: pendingAttention.length > 0 ? '14px' : 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontSize: '15px', fontWeight: '800' }}>
-            <Clock size={18} color="#d97706" />
-            <span>Needs Your Attention ({pendingAttention.length} Pending Approval)</span>
+      {pendingAttention.length > 0 && (
+        <div style={{
+          background: '#fffdf0',
+          border: '1.5px solid #fde68a',
+          borderRadius: '14px',
+          padding: '18px 20px',
+          boxShadow: 'var(--shadow-subtle)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontSize: '15px', fontWeight: '800' }}>
+              <Clock size={18} color="#d97706" />
+              <span>Needs Your Attention ({pendingAttention.length} Pending)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate && onNavigate('job-requests', 'pending')}
+              style={{
+                background: 'none', border: 'none', color: '#b45309', fontWeight: '700',
+                fontSize: '13px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px'
+              }}
+            >
+              View all pending <ChevronRight size={14} />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate && onNavigate('job-requests', 'pending')}
-            style={{
-              background: 'none', border: 'none', color: '#b45309', fontWeight: '700',
-              fontSize: '13px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px'
-            }}
-          >
-            View all pending <ChevronRight size={14} />
-          </button>
-        </div>
 
-        {pendingAttention.length === 0 ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#047857', fontSize: '13.5px', fontWeight: '600', padding: '6px 0' }}>
-            <CheckCircle2 size={18} color="#059669" />
-            <span>All caught up — no pending requests requiring action</span>
-          </div>
-        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {pendingAttention.slice(0, 3).map(req => (
               <div
@@ -493,44 +526,42 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
                 onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#f59e0b'; e.currentTarget.style.boxShadow = '0 2px 6px rgba(245,158,11,0.12)'; }}
                 onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#fed7aa'; e.currentTarget.style.boxShadow = 'none'; }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0 }}>
-                  <span style={{ fontFamily: 'monospace', fontWeight: '700', color: '#001f9c', fontSize: '13px' }}>
-                    {req.controlNo || req.ticket_no || req.id}
-                  </span>
-                  <span style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', flex: '1 1 320px', minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={{ fontFamily: 'monospace', fontWeight: '700', color: '#001f9c', fontSize: '13px' }}>
+                      {req.controlNo || req.ticket_no || req.id}
+                    </span>
+                    <UrgencyBadge urgency={req.urgency} />
+                    <span style={{ fontSize: '12px', color: '#64748b', fontWeight: '500' }}>
+                      {formatTicketDate(req.date)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a', lineHeight: 1.4 }}>
                     {req.location || 'Campus Facilities'} — {req.title || req.category}
-                  </span>
-                  <UrgencyBadge urgency={req.urgency} />
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0 }}>
-                  <span style={{ fontSize: '12px', color: '#64748b', fontWeight: '500' }}>
-                    {formatTicketDate(req.date)}
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                   <button
                     type="button"
+                    className="btn btn-primary btn-sm"
                     onClick={(e) => { e.stopPropagation(); handleOpenDetail(req); }}
-                    style={{
-                      background: '#071746',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '8px',
-                      padding: '7px 14px',
-                      fontSize: '12.5px',
-                      fontWeight: '700',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px'
-                    }}
                   >
-                    <Eye size={13} /> Review &amp; Assign
+                    <Eye size={13} /> View &amp; Assign
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-archive btn-sm"
+                    onClick={(e) => { e.stopPropagation(); setArchiveTarget(req); }}
+                    title="Archive request"
+                  >
+                    <Archive size={13} /> Archive
                   </button>
                 </div>
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Main Content Card: Open Requests Table (Streamlined 5-Column Layout Matching Prototype) */}
       <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '20px', boxShadow: 'var(--shadow-subtle)' }}>
@@ -555,6 +586,17 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               <option value="Mechanical">Mechanical</option>
             </select>
 
+            {hasOpenFilters && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleClearOpenFilters}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', height: '34px' }}
+              >
+                <RotateCcw size={13} /> Clear
+              </button>
+            )}
+
             <button
               type="button"
               style={{ background: 'none', border: 'none', color: '#001f9c', fontWeight: '700', fontSize: '13px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
@@ -567,7 +609,7 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
 
         {/* Data Table */}
         <div style={{ width: '100%', overflowX: 'auto' }}>
-          <table className="table-nowrap" style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+          <table className="table-nowrap" style={{ width: '100%', minWidth: '720px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
             <thead>
               <tr style={{ background: 'var(--bg-sunken)', borderBottom: '1px solid #e2e8f0' }}>
                 <th scope="col" style={{ padding: '12px 14px', fontWeight: '600', color: '#475569', fontSize: '12px', textTransform: 'uppercase' }}>TRACKING NO</th>
@@ -575,15 +617,15 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
                 <th scope="col" className="col-category" style={{ padding: '12px 14px', fontWeight: '600', color: '#475569', fontSize: '12px', textTransform: 'uppercase' }}>CATEGORY</th>
                 <th scope="col" style={{ padding: '12px 14px', fontWeight: '600', color: '#475569', fontSize: '12px', textTransform: 'uppercase' }}>REQUESTER</th>
                 <th scope="col" style={{ padding: '12px 14px', fontWeight: '600', color: '#475569', fontSize: '12px', textTransform: 'uppercase' }}>STATUS</th>
+                <th scope="col" style={{ padding: '12px 14px', fontWeight: '600', color: '#475569', fontSize: '12px', textTransform: 'uppercase', textAlign: 'right' }}>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {filteredRequisitions.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: '400' }}>
+                  <td colSpan={6} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: '400' }}>
                     <ClipboardList size={32} style={{ margin: '0 auto 8px auto', color: '#94a3b8' }} />
-                    <div style={{ fontWeight: '600', color: '#334155' }}>No open requests</div>
-                    <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>Create a new request to track facility maintenance.</div>
+                    <div style={{ fontWeight: '600', color: '#334155' }}>No open requests right now.</div>
                   </td>
                 </tr>
               ) : (
@@ -596,7 +638,10 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
                     onClick={() => handleOpenDetail(req)}
                   >
                     <td style={{ padding: '12px 14px', fontFamily: 'monospace', fontWeight: '700', color: '#001f9c', fontSize: '13px' }}>
-                      {req.controlNo || req.ticket_no || req.id}
+                      <div>{req.officialTrackingNo || req.controlNo || req.ticket_no || req.id}</div>
+                      {req.officialTrackingNo && req.ticket_no && req.officialTrackingNo !== req.ticket_no && (
+                        <div style={{ fontSize: '11px', fontWeight: '500', color: '#64748b' }}>{req.ticket_no}</div>
+                      )}
                     </td>
                     <td style={{ padding: '12px 14px' }}>
                       <div style={{ fontWeight: '500', color: '#0f172a', fontSize: '13px' }}>{req.location || 'Campus Facilities'}</div>
@@ -610,6 +655,20 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
                     </td>
                     <td style={{ padding: '12px 14px' }}>
                       <StatusBadge status={req.status} />
+                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '3px' }}>
+                        {getRequestTrackingStage(req).note}
+                      </div>
+                    </td>
+                    <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div className="table-actions" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => handleOpenDetail(req)}
+                        >
+                          <Eye size={13} /> View
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -620,8 +679,8 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
       </div>
 
       {/* Two Lower Cards (NO charts): Preventive Maintenance & Recent Activity */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
-        
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: '20px' }}>
+
         {/* Upcoming Preventive Maintenance Card */}
         <div style={{ background: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '20px', boxShadow: 'var(--shadow-subtle)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
@@ -629,7 +688,7 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               <Calendar size={18} color="#001f9c" />
               <h3 style={{ fontSize: '16px', fontWeight: '700', color: '#0f172a', margin: 0 }}>Upcoming Preventive Maintenance</h3>
             </div>
-            <button 
+            <button
               onClick={() => onNavigate && onNavigate('preventive-calendar')}
               style={{ background: 'none', border: 'none', color: '#001f9c', fontSize: '12.5px', fontWeight: '700', cursor: 'pointer' }}
             >
@@ -642,7 +701,7 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
               <div style={{ textAlign: 'center', padding: '20px 12px' }}>
                 <div style={{ fontSize: '13px', fontWeight: '600', color: '#334155' }}>No upcoming schedules</div>
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-                  {liveSchedules === null ? 'Could not reach the server — showing on-device calendar.' : 'Schedule preventive work from the calendar.'}
+                  {liveSchedules === null ? 'Offline mode — showing cached schedule.' : 'Schedule preventive work from the calendar.'}
                 </div>
                 <button
                   type="button"
@@ -691,20 +750,20 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
             {recentActivities.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '24px 12px' }}>
                 <div style={{ fontSize: '13px', fontWeight: '500', color: '#475569' }}>No recent activity</div>
-                <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>System actions and requests will appear here as they occur.</div>
               </div>
             ) : (
               recentActivities.map((act) => {
-                const info = formatActivityLabel(act);
+                const info = formatRecentActivity(act);
+                const when = formatRelativeTime(act.created_at);
                 return (
                   <div key={act.id} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#0284c7', marginTop: '6px', flexShrink: 0 }} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '13px', color: '#0f172a', fontWeight: '500', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: info.dotColor || '#0284c7', marginTop: '6px', flexShrink: 0 }} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '13px', color: '#0f172a', fontWeight: '600', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={info.text}>
                         {info.text}
                       </div>
                       <div style={{ fontSize: '11.5px', color: '#64748b', fontWeight: '400' }}>
-                        {info.sub}{act.created_at ? ` — ${timeAgo(act.created_at)}` : ''}
+                        {info.sub}{when ? ` · ${when}` : ''}
                       </div>
                     </div>
                   </div>
@@ -719,7 +778,34 @@ export const ExecutiveDashboard = ({ onNavigate }) => {
       {/* The shared intake dialogs: standard overlay, urgent fast path, print sheet. */}
       <RequestIntake intake={intake} allowActionTaken />
 
+      {/* In-place Review & Assignment Modal (no page navigation required) */}
+      <JobRequestReviewModal
+        req={selectedReq}
+        onClose={() => setSelectedReq(null)}
+        onActionSuccess={(msg) => {
+          setDispatchMessage(msg);
+          setUndoBannerAction(null);
+        }}
+        onArchived={(archivedRef, archivedId) => {
+          setDispatchMessage(`${archivedRef} moved to archive.`);
+          setUndoBannerAction(() => async () => {
+            const restored = await unarchiveRequisition(archivedId, { skipUndo: true, label: archivedRef });
+            if (restored) setDispatchMessage(`${archivedRef} restored from archive.`);
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(archiveTarget)}
+        onClose={() => !isArchiving && setArchiveTarget(null)}
+        onConfirm={handleArchiveRequest}
+        title={`Archive ${archiveTarget?.controlNo || archiveTarget?.ticket_no || 'this request'}?`}
+        message="Move this request to the Archive Center? It will be hidden from live queues and kept in historical records."
+        confirmText="Archive"
+        isLoading={isArchiving}
+        isDanger={false}
+      />
+
     </div>
-    </PageTransition>
   );
 };

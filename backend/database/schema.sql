@@ -53,12 +53,55 @@ CREATE TABLE IF NOT EXISTS `users` (
   -- supervisor_id: the designated supervisor assigned to this Faculty/Staff member.
   `supervisor_id`  INT DEFAULT NULL,
   `availability_status` VARCHAR(30) NOT NULL DEFAULT 'available',
-  `specialization`      VARCHAR(150) DEFAULT 'General Maintenance',
+  `specialization`      VARCHAR(150) DEFAULT NULL,
+  `role_title`          VARCHAR(150) DEFAULT NULL,
+  `alt_email`           VARCHAR(150) DEFAULT NULL,
+  `bio`                 TEXT DEFAULT NULL,
+  `avatar_color`        VARCHAR(20) DEFAULT NULL,
+  `term_start_year`     SMALLINT DEFAULT NULL,
+  `term_end_year`       SMALLINT DEFAULT NULL,
   -- consent_at: timestamp when the user accepted the data privacy notice (RA 10173).
   `consent_at`     DATETIME DEFAULT NULL,
   `created_at`     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT `fk_user_supervisor` FOREIGN KEY (`supervisor_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
+-- user_supervisors
+-- Many-to-many mapping allowing Superadmin to assign one or
+-- multiple Immediate Supervisors to a user account.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `user_supervisors` (
+  `user_id`       INT NOT NULL,
+  `supervisor_id` INT NOT NULL,
+  `created_at`    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`user_id`, `supervisor_id`),
+  INDEX `idx_us_supervisor` (`supervisor_id`),
+  CONSTRAINT `fk_us_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_us_supervisor` FOREIGN KEY (`supervisor_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
+-- organizational_units
+-- Canonical registry of Academic Departments and Administrative
+-- Offices, each strictly linked to one Immediate Supervisor
+-- (registered user account) and their Academic Year term.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `organizational_units` (
+  `id`                         INT AUTO_INCREMENT PRIMARY KEY,
+  `type`                       ENUM('office','department') NOT NULL,
+  `name`                       VARCHAR(150) NOT NULL,
+  `supervisor_id`              INT DEFAULT NULL,
+  `supervisor_term_start_year` SMALLINT DEFAULT NULL,
+  `supervisor_term_end_year`   SMALLINT DEFAULT NULL,
+  `is_archived`                BOOLEAN NOT NULL DEFAULT FALSE,
+  `archived_at`                DATETIME DEFAULT NULL,
+  `created_at`                 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`                 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uq_org_unit_type_name` (`type`, `name`),
+  INDEX `idx_org_unit_supervisor` (`supervisor_id`),
+  CONSTRAINT `fk_org_unit_supervisor` FOREIGN KEY (`supervisor_id`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
@@ -162,10 +205,21 @@ CREATE TABLE IF NOT EXISTS `job_requests` (
   -- wall, which is the whole point of printing the tags.
   `qr_code_ref`                   VARCHAR(64) DEFAULT NULL,
   `priority`                      ENUM('low','medium','high','urgent') NOT NULL DEFAULT 'medium',
-  `status`                        ENUM('Draft','Pending Supervisor Approval','Pending','Under Review','Pending Final Approval','Awaiting Signatures','Approved','Ongoing','On Hold','Returned','Completed','Rejected') NOT NULL DEFAULT 'Pending',
+  `status`                        ENUM('Draft','Pending Supervisor Approval','Pending','Under Review','For Verification','Pending Final Approval','Awaiting Signatures','Approved','Ongoing','On Hold','Returned','Completed','Rejected') NOT NULL DEFAULT 'Pending',
   `assigned_to`                   INT DEFAULT NULL,
   `approved_by`                   INT DEFAULT NULL,
   `scheduled_date`                DATE DEFAULT NULL,
+  `scheduled_start_time`          TIME DEFAULT NULL,
+  `scheduled_end_time`            TIME DEFAULT NULL,
+  `assignment_status`             ENUM('unassigned','pending','accepted','declined') NOT NULL DEFAULT 'unassigned',
+  `assignment_responded_at`       DATETIME DEFAULT NULL,
+  `assignment_decline_remarks`    TEXT DEFAULT NULL,
+  `last_declined_by`              VARCHAR(150) DEFAULT NULL,
+  `verifier_id`                   INT DEFAULT NULL,
+  `verification_status`           ENUM('unverified','verified','invalid') NOT NULL DEFAULT 'unverified',
+  `verified_by`                   INT DEFAULT NULL,
+  `verified_at`                   DATETIME DEFAULT NULL,
+  `verification_remarks`          TEXT DEFAULT NULL,
   `completed_at`                  DATETIME DEFAULT NULL,
   `created_at`                    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`                    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -212,6 +266,7 @@ CREATE TABLE IF NOT EXISTS `job_requests` (
   CONSTRAINT `fk_jr_requester` FOREIGN KEY (`requester_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_jr_location`  FOREIGN KEY (`location_id`)  REFERENCES `campus_locations`(`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_jr_assignee`  FOREIGN KEY (`assigned_to`)  REFERENCES `users`(`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_jr_verifier`  FOREIGN KEY (`verifier_id`)  REFERENCES `users`(`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_jr_approver`  FOREIGN KEY (`approved_by`)  REFERENCES `users`(`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_jr_supervisor` FOREIGN KEY (`supervisor_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_jr_signed_by` FOREIGN KEY (`signed_form_confirmed_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
@@ -219,8 +274,10 @@ CREATE TABLE IF NOT EXISTS `job_requests` (
   UNIQUE KEY `uq_jr_idempotency_key` (`idempotency_key`),
   INDEX `idx_jr_status` (`status`),
   INDEX `idx_jr_archived_status` (`is_archived`, `status`),
+  INDEX `idx_jr_archived_created` (`is_archived`, `created_at`),
   INDEX `idx_jr_requester` (`requester_id`),
   INDEX `idx_jr_assignee` (`assigned_to`),
+  INDEX `idx_jr_verifier` (`verifier_id`),
   INDEX `idx_jr_supervisor` (`supervisor_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -273,10 +330,12 @@ CREATE TABLE IF NOT EXISTS `evaluations` (
   `sqd8`                   TINYINT DEFAULT NULL,
   `suggestions`            TEXT DEFAULT NULL,
   `csm_data`               JSON DEFAULT NULL,
+  `csm_doc_code`           VARCHAR(40) DEFAULT NULL,
   `created_at`             TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT `fk_eval_job`  FOREIGN KEY (`job_request_id`) REFERENCES `job_requests`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_eval_user` FOREIGN KEY (`evaluated_by`)   REFERENCES `users`(`id`) ON DELETE CASCADE,
   UNIQUE KEY `uq_eval_job_user` (`job_request_id`, `evaluated_by`),
+  UNIQUE KEY `uq_eval_csm_doc_code` (`csm_doc_code`),
   CONSTRAINT `chk_eval_fs`  CHECK (`functional_suitability` BETWEEN 1 AND 5),
   CONSTRAINT `chk_eval_us`  CHECK (`usability` BETWEEN 1 AND 5),
   CONSTRAINT `chk_eval_rel` CHECK (`reliability` BETWEEN 1 AND 5),
@@ -307,7 +366,8 @@ CREATE TABLE IF NOT EXISTS `preventive_maintenance_schedules` (
   `completion_photo_name` VARCHAR(255) DEFAULT NULL,
   `created_at`            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT `fk_pms_assigned` FOREIGN KEY (`assigned_to`) REFERENCES `users`(`id`) ON DELETE SET NULL,
-  CONSTRAINT `fk_pms_completed_by` FOREIGN KEY (`completed_by`) REFERENCES `users`(`id`) ON DELETE SET NULL
+  CONSTRAINT `fk_pms_completed_by` FOREIGN KEY (`completed_by`) REFERENCES `users`(`id`) ON DELETE SET NULL,
+  INDEX `idx_pms_status_date` (`status`, `scheduled_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
@@ -315,17 +375,22 @@ CREATE TABLE IF NOT EXISTS `preventive_maintenance_schedules` (
 -- Simple internal messaging between users.
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `messages` (
-  `id`            INT AUTO_INCREMENT PRIMARY KEY,
-  `sender_id`     INT DEFAULT NULL,
-  `recipient_id`  INT DEFAULT NULL,
-  `contact_name`  VARCHAR(150) DEFAULT NULL,
-  `contact_email` VARCHAR(150) DEFAULT NULL,
-  `subject`       VARCHAR(255) NOT NULL,
-  `body`          TEXT NOT NULL,
-  `is_read`       BOOLEAN NOT NULL DEFAULT FALSE,
-  `created_at`    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `id`             INT AUTO_INCREMENT PRIMARY KEY,
+  `sender_id`      INT DEFAULT NULL,
+  `recipient_id`   INT DEFAULT NULL,
+  `contact_name`   VARCHAR(150) DEFAULT NULL,
+  `contact_email`  VARCHAR(150) DEFAULT NULL,
+  `control_no`     VARCHAR(60) DEFAULT NULL,
+  `subject`        VARCHAR(255) NOT NULL,
+  `body`           TEXT NOT NULL,
+  `is_read`        BOOLEAN NOT NULL DEFAULT FALSE,
+  `last_sender_id` INT DEFAULT NULL,
+  `edited_at`      DATETIME DEFAULT NULL,
+  `created_at`     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT `fk_msg_sender`    FOREIGN KEY (`sender_id`)    REFERENCES `users`(`id`) ON DELETE CASCADE,
-  CONSTRAINT `fk_msg_recipient` FOREIGN KEY (`recipient_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_msg_recipient` FOREIGN KEY (`recipient_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  INDEX `idx_msg_recipient_read_updated` (`recipient_id`, `is_read`, `updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `message_replies` (
@@ -333,6 +398,7 @@ CREATE TABLE IF NOT EXISTS `message_replies` (
   `message_id` INT NOT NULL,
   `sender_id`  INT NOT NULL,
   `body`       TEXT NOT NULL,
+  `edited_at`  DATETIME DEFAULT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT `fk_reply_message` FOREIGN KEY (`message_id`) REFERENCES `messages`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_reply_sender`  FOREIGN KEY (`sender_id`)  REFERENCES `users`(`id`) ON DELETE CASCADE
@@ -376,6 +442,15 @@ CREATE TABLE IF NOT EXISTS `tracking_sequences` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
+-- csm_doc_sequences
+-- Atomic per-program/office Feedback / CSM Document Code generation (QF-<CODE>-01).
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `csm_doc_sequences` (
+  `unit_code` VARCHAR(24) NOT NULL PRIMARY KEY,
+  `last_no`   INT         NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
 -- notifications
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS `notifications` (
@@ -390,7 +465,8 @@ CREATE TABLE IF NOT EXISTS `notifications` (
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT `fk_notif_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
   INDEX `idx_notif_user` (`user_id`),
-  INDEX `idx_notif_archived` (`user_id`, `is_archived`)
+  INDEX `idx_notif_archived` (`user_id`, `is_archived`),
+  INDEX `idx_notif_user_archived_created` (`user_id`, `is_archived`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
@@ -409,7 +485,8 @@ CREATE TABLE IF NOT EXISTS `audit_log` (
   -- must survive the deletion of the account that produced it.
   CONSTRAINT `fk_audit_actor` FOREIGN KEY (`actor_id`) REFERENCES `users`(`id`) ON DELETE SET NULL,
   INDEX `idx_audit_actor` (`actor_id`),
-  INDEX `idx_audit_entity` (`entity`, `entity_id`)
+  INDEX `idx_audit_entity` (`entity`, `entity_id`),
+  INDEX `idx_audit_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ------------------------------------------------------------
@@ -425,5 +502,17 @@ CREATE TABLE IF NOT EXISTS `password_resets` (
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX `idx_pwd_resets_email` (`email`),
   INDEX `idx_pwd_resets_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ------------------------------------------------------------
+-- revoked_tokens
+-- Persistent SHA-256 hashes of signed-out JWTs so logouts survive restarts.
+-- Expired entries are pruned automatically.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `revoked_tokens` (
+  `token_hash` CHAR(64) NOT NULL PRIMARY KEY,
+  `expires_at` DATETIME NOT NULL,
+  `revoked_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_revoked_tokens_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

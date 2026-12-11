@@ -5,35 +5,37 @@ import { OfficialDocuments } from '../views/OfficialDocuments';
 import { PreventiveCalendar } from '../views/PreventiveCalendar';
 import { ArchivedRequests } from '../views/admin/ArchivedRequests';
 import { AuditTrail } from '../views/admin/AuditTrail';
+import { AnalyticsReports } from '../views/admin/AnalyticsReports';
 import { CommunicationBox } from '../views/CommunicationBox';
 import { NotificationsCenter } from '../views/NotificationsCenter';
-import { AnalyticsReports } from '../views/admin/AnalyticsReports';
 import { ReplacementRequests } from '../views/ReplacementRequests';
 import { SettingsPage } from '../views/SettingsPage';
 
-export const AdminRoutes = ({ activeTab, onTabChange, jobRequestStatus, setJobRequestStatus }) => {
+export const AdminRoutes = ({ activeTab, onTabChange, jobRequestStatus, setJobRequestStatus, onBack, canGoBack, previousTab, backLabel }) => {
+  const backProps = { onBack: canGoBack ? onBack : undefined, canGoBack, previousTab, backLabel };
+
   switch (activeTab) {
     case 'job-requests':
-      return <JobRequests initialStatusTab={jobRequestStatus} />;
+      return <JobRequests initialStatusTab={jobRequestStatus} {...backProps} />;
     case 'official-documents':
-      return <OfficialDocuments />;
+      return <OfficialDocuments {...backProps} />;
     case 'preventive-calendar':
-      return <PreventiveCalendar />;
+      return <PreventiveCalendar {...backProps} />;
     case 'archived-requests':
-      return <ArchivedRequests />;
+      return <ArchivedRequests {...backProps} />;
     case 'audit-log':
     case 'audit-trail':
-      return <AuditTrail />;
+      return <AuditTrail {...backProps} />;
     case 'communication-box':
-      return <CommunicationBox />;
+      return <CommunicationBox {...backProps} />;
     case 'notifications':
-      return <NotificationsCenter onNavigateTab={onTabChange} />;
+      return <NotificationsCenter onNavigateTab={onTabChange} {...backProps} />;
     case 'analytics-reports':
-      return <AnalyticsReports />;
+      return <AnalyticsReports {...backProps} />;
     case 'replacement-requests':
-      return <ReplacementRequests />;
+      return <ReplacementRequests {...backProps} />;
     case 'settings':
-      return <SettingsPage onClose={() => onTabChange('executive-dashboard')} />;
+      return <SettingsPage onClose={canGoBack && onBack ? onBack : () => onTabChange('executive-dashboard')} {...backProps} />;
     case 'executive-dashboard':
     default:
       return <ExecutiveDashboard onNavigate={(tab, status) => {

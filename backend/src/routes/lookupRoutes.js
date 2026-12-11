@@ -16,8 +16,8 @@ router.get('/campus-locations', verifyToken, async (req, res) => {
   }
 });
 
-// POST /api/lookups/campus-locations - superadmin only
-router.post('/campus-locations', verifyToken, requireRole('superadmin'), async (req, res) => {
+// POST /api/lookups/campus-locations - superadmin or admin
+router.post('/campus-locations', verifyToken, requireRole('superadmin', 'admin'), async (req, res) => {
   try {
     const { building, floor, room, description, qrCode } = req.body;
     if (!building) {
@@ -44,8 +44,8 @@ router.post('/campus-locations', verifyToken, requireRole('superadmin'), async (
   }
 });
 
-// PUT /api/lookups/campus-locations/:id - superadmin only
-router.put('/campus-locations/:id', verifyToken, requireRole('superadmin'), async (req, res) => {
+// PUT /api/lookups/campus-locations/:id - superadmin or admin
+router.put('/campus-locations/:id', verifyToken, requireRole('superadmin', 'admin'), async (req, res) => {
   try {
     const { building, floor, room, description, qrCode } = req.body;
     const tag = qrCode === undefined || qrCode === null ? null : String(qrCode).trim().slice(0, 64);
@@ -78,8 +78,8 @@ router.put('/campus-locations/:id', verifyToken, requireRole('superadmin'), asyn
   }
 });
 
-// DELETE /api/lookups/campus-locations/:id - superadmin only
-router.delete('/campus-locations/:id', verifyToken, requireRole('superadmin'), async (req, res) => {
+// DELETE /api/lookups/campus-locations/:id - superadmin or admin
+router.delete('/campus-locations/:id', verifyToken, requireRole('superadmin', 'admin'), async (req, res) => {
   try {
     const [result] = await pool.query('DELETE FROM campus_locations WHERE id = ?', [req.params.id]);
     if (result.affectedRows === 0) {
@@ -100,6 +100,64 @@ router.get('/categories', verifyToken, (req, res) => {
 // GET /api/lookups/priorities
 router.get('/priorities', verifyToken, (req, res) => {
   res.json(['low', 'medium', 'high', 'urgent']);
+});
+
+// GET /api/lookups/qr/:code — public read-only resolver for scanned QR tags.
+// Returns non-sensitive room location metadata only so scanning a room QR
+// displays the room name before sign-in and resolves newly created rooms on scan.
+router.get('/qr/:code', async (req, res) => {
+  try {
+    const raw = String(req.params.code || '').trim();
+    if (!raw || raw.length > 120) {
+      return res.status(400).json({ message: 'Invalid QR tag parameter.' });
+    }
+
+    let [rows] = await pool.query(
+      `SELECT id, building, floor, room, description, qr_code
+       FROM campus_locations
+       WHERE LOWER(qr_code) = LOWER(?)
+       LIMIT 1`,
+      [raw]
+    );
+
+    if (rows.length === 0 && /^\d+$/.test(raw)) {
+      [rows] = await pool.query(
+        `SELECT id, building, floor, room, description, qr_code
+         FROM campus_locations
+         WHERE id = ?
+         LIMIT 1`,
+        [Number(raw)]
+      );
+    }
+
+    if (rows.length === 0) {
+      [rows] = await pool.query(
+        `SELECT id, building, floor, room, description, qr_code
+         FROM campus_locations
+         WHERE LOWER(room) = LOWER(?)
+         LIMIT 1`,
+        [raw]
+      );
+    }
+
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'QR location not found.' });
+    }
+
+    const row = rows[0];
+    return res.json({
+      id: row.id,
+      locationId: row.id,
+      building: row.building || '',
+      floor: row.floor || 'Ground Floor',
+      room: row.room || '',
+      description: row.description || '',
+      qrCodeRef: row.qr_code || '',
+    });
+  } catch (err) {
+    console.error('GET /lookups/qr/:code error:', err);
+    return res.status(500).json({ message: 'Failed to resolve QR location.' });
+  }
 });
 
 export default router;

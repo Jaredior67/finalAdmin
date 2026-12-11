@@ -105,8 +105,7 @@ test('buildQrSvgModel and generateQrPngDataUrl produce scannable round-trip QR c
 test('UI components use RealQrCode instead of decorative QR icons', () => {
   const uiFiles = [
     'frontend/src/views/PrintLabels.jsx',
-    'frontend/src/components/common/QrLabelPrintSheet.jsx',
-    'frontend/src/components/common/JobRequestPrintSheet.jsx'
+    'frontend/src/components/common/QrLabelPrintSheet.jsx'
   ];
 
   for (const relPath of uiFiles) {
@@ -115,15 +114,43 @@ test('UI components use RealQrCode instead of decorative QR icons', () => {
     assert.doesNotMatch(src, /<QrCode\b/, `${relPath} must not render decorative lucide <QrCode icon`);
   }
 
+  const jrPrintSrc = fs.readFileSync(
+    path.join(root, 'frontend/src/components/common/JobRequestPrintSheet.jsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    jrPrintSrc,
+    /RealQrCode|<QrCode\b/,
+    'JobRequestPrintSheet must not render a QR verification strip below the printed form'
+  );
+  assert.doesNotMatch(
+    jrPrintSrc,
+    /className="jr-print-sheet"[\s\S]*?border:\s*'1\.5px solid #000000'/,
+    'JobRequestPrintSheet must not wrap the printed form in an outer outline border'
+  );
+
+  const indexCss = fs.readFileSync(path.join(root, 'frontend/src/index.css'), 'utf8');
+  assert.match(
+    indexCss,
+    /@media print\s*\{[\s\S]*?@page\s*\{[\s\S]*?margin:\s*0;/,
+    'index.css must set @page margin: 0 in @media print so browser headers/footers do not print on forms'
+  );
+
+  const printUtilSrc = fs.readFileSync(path.join(root, 'frontend/src/utils/print.js'), 'utf8');
+  assert.match(printUtilSrc, /PAPER_SIZES/, 'print.js must define PAPER_SIZES (a4, letter, folio)');
+  assert.match(printUtilSrc, /import\('jspdf'\)/, 'print.js must lazy-import jspdf to generate real PDFs');
+  assert.match(printUtilSrc, /import\('html2canvas'\)/, 'print.js must lazy-import html2canvas');
+  assert.match(printUtilSrc, /URL\.createObjectURL/, 'print.js must open generated PDF blobs for native PDF viewing/printing');
+
+  const controlsSrc = fs.readFileSync(
+    path.join(root, 'frontend/src/components/common/PrintActionControls.jsx'),
+    'utf8'
+  );
+  assert.match(controlsSrc, /PAPER_SIZE_OPTIONS/, 'PrintActionControls must expose paper size selection');
+
   const dashboardSrc = fs.readFileSync(
     path.join(root, 'frontend/src/views/superadmin/SuperAdminDashboard.jsx'),
     'utf8'
   );
   assert.match(dashboardSrc, /loc\.qrCodeRef/, 'SuperAdminDashboard must count loc.qrCodeRef');
-
-  const settingsSrc = fs.readFileSync(
-    path.join(root, 'frontend/src/views/SettingsPage.jsx'),
-    'utf8'
-  );
-  assert.match(settingsSrc, /showVerificationQr/, 'SettingsPage must expose showVerificationQr toggle');
 });

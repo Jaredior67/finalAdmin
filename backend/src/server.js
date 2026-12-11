@@ -1,13 +1,17 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import pool, { verifyDbConnection } from './config/db.js';
+import { loadRevokedTokens } from './middleware/auth.js';
+import { rateLimit } from './middleware/rateLimit.js';
 
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
+import orgUnitRoutes from './routes/orgUnitRoutes.js';
 import lookupRoutes from './routes/lookupRoutes.js';
 import requisitionRoutes, { checkAndRemindOverdueUrgentRequests } from './routes/requisitionRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
@@ -17,11 +21,12 @@ import documentRoutes from './routes/documentRoutes.js';
 import auditRoutes from './routes/auditRoutes.js';
 import jobRequestDocRoutes from './routes/jobRequestDocRoutes.js';
 import preventiveRoutes, { runAutomatedPreventiveReminders } from './routes/preventiveRoutes.js';
-
-dotenv.config();
+import { runAutomatedRequestReminders } from './utils/reminderService.js';
+import systemRoutes from './routes/systemRoutes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.disable('x-powered-by');
 
 const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
   .split(',')
@@ -55,14 +60,78 @@ app.use(cors({
     if (configuredOrigins.includes(origin)) {
       return callback(null, true);
     }
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    const corsErr = new Error(`Origin ${origin} not allowed by CORS`);
+    corsErr.status = 403;
+    return callback(corsErr);
   },
   credentials: true
 }));
 
-app.use(express.json({ limit: '15mb' }));
+// Scoped JSON payload limits: 15 MB only for media/document upload endpoints, 1 MB default elsewhere
+const standardJsonParser = express.json({ limit: '1mb' });
+const largeJsonParser = express.json({ limit: '15mb' });
+const LARGE_PAYLOAD_PREFIXES = [
+  '/api/job-requests',
+  '/api/job-requests-doc',
+  '/api/documents',
+  '/api/users',
+  '/api/auth/me',
+  '/api/preventive-schedules'
+];
+app.use((req, res, next) => {
+  const needsLargeLimit = LARGE_PAYLOAD_PREFIXES.some((prefix) => req.path.startsWith(prefix));
+  return (needsLargeLimit ? largeJsonParser : standardJsonParser)(req, res, next);
+});
 
-// Phase 2: baseline security headers (no extra dependency).
+// Lightweight built-in gzip compression for JSON & text responses > 1 KB
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip') || req.method === 'HEAD') return next();
+  const originalSend = res.send.bind(res);
+  res.send = (body) => {
+    if (res.headersSent || res.getHeader('Content-Encoding')) {
+      return originalSend(body);
+    }
+    const contentType = String(res.getHeader('Content-Type') || '');
+    const isCompressible =
+      contentType.includes('application/json') ||
+      contentType.includes('text/') ||
+      contentType.includes('javascript') ||
+      contentType.includes('svg');
+    if (!isCompressible || body == null) {
+      return originalSend(body);
+    }
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : String(body));
+    if (buf.length < 1024) {
+      return originalSend(body);
+    }
+    try {
+      const gz = zlib.gzipSync(buf, { level: 6 });
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', gz.length);
+      return originalSend(gz);
+    } catch {
+      return originalSend(body);
+    }
+  };
+  next();
+});
+
+// General write rate-limiter for non-auth mutating API calls (auth routes have tighter limiters)
+const apiWriteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  keyOf: (req) => `write|${req.ip}`,
+  message: 'Too many write requests. Please slow down and try again shortly.'
+});
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  if (req.path.startsWith('/auth')) return next();
+  return apiWriteLimiter(req, res, next);
+});
+
+// Phase 2+: baseline security headers (no extra dependency).
 // CSP is deliberately pragmatic: the UI uses inline styles and Google Fonts,
 // seed data hot-links https images, and the API lives on :5000 in dev —
 // script execution, however, is locked to 'self' (no inline scripts).
@@ -70,6 +139,12 @@ app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('X-Frame-Options', 'SAMEORIGIN');
   res.set('Referrer-Policy', 'no-referrer');
+  res.set('Cross-Origin-Opener-Policy', 'same-origin');
+  res.set('X-Permitted-Cross-Domain-Policies', 'none');
+  res.set('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   res.set(
     'Content-Security-Policy',
     "default-src 'self'; " +
@@ -103,24 +178,47 @@ app.use('/uploads', (req, res) => {
   });
 });
 
-// Serve static frontend build if it exists
+// Serve static frontend build if it exists (long cache for hashed assets, no-cache for index.html)
 const frontendDistDir = path.join(__dirname, '..', '..', 'frontend', 'dist');
 if (fs.existsSync(frontendDistDir)) {
-  app.use(express.static(frontendDistDir));
+  app.use(express.static(frontendDistDir, {
+    setHeaders: (res, filePath) => {
+      if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (filePath.endsWith('version.json')) {
+        // Polled by the running app to detect a newer deployment.
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      } else if (filePath.endsWith('index.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      }
+    }
+  }));
 }
 
-// Health check endpoint
-app.get('/api/health', (req, res) => {
-  res.json({ 
-    status: 'ok', 
-    service: 'fixit-pdas-backend',
-    timestamp: new Date().toISOString()
-  });
+// Health check endpoint (verifies live MySQL connectivity)
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    return res.json({
+      status: 'ok',
+      database: 'connected',
+      service: 'fixit-pdas-backend',
+      timestamp: new Date().toISOString()
+    });
+  } catch {
+    return res.status(503).json({
+      status: 'degraded',
+      database: 'unreachable',
+      service: 'fixit-pdas-backend',
+      timestamp: new Date().toISOString()
+    });
+  }
 });
 
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/org-units', orgUnitRoutes);
 app.use('/api/lookups', lookupRoutes);
 app.use('/api/job-requests', requisitionRoutes);
 app.use('/api/job-requests-doc', jobRequestDocRoutes);
@@ -130,6 +228,7 @@ app.use('/api/preventive-schedules', preventiveRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/documents', documentRoutes);
 app.use('/api/audit-log', auditRoutes);
+app.use('/api/system', systemRoutes);
 
 // SPA client-side routing fallback
 app.get('*', (req, res, next) => {
@@ -138,6 +237,7 @@ app.get('*', (req, res, next) => {
   }
   const indexHtmlPath = path.join(frontendDistDir, 'index.html');
   if (fs.existsSync(indexHtmlPath)) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     return res.sendFile(indexHtmlPath);
   }
   next();
@@ -169,13 +269,50 @@ const HOST = process.env.HOST || '0.0.0.0';
 const MAX_RETRIES = 8;
 const RETRY_DELAY_MS = 3000;
 
+let httpServer = null;
+const scheduledTimers = [];
+let shuttingDown = false;
+
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n[server] Received ${signal}. Closing gracefully...`);
+  for (const timer of scheduledTimers) clearInterval(timer);
+  scheduledTimers.length = 0;
+
+  const forceExitTimer = setTimeout(() => {
+    console.error('[server] Forced exit after shutdown timeout.');
+    process.exit(1);
+  }, 10000);
+  forceExitTimer.unref?.();
+
+  try {
+    if (httpServer) {
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
+    await pool.end();
+    console.log('[server] Shutdown complete.');
+    process.exit(0);
+  } catch (err) {
+    console.error('[server] Error during shutdown:', err.message);
+    process.exit(1);
+  }
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] Unhandled promise rejection:', reason);
+});
+
 async function startWithRetry(attempt = 1) {
   try {
     const { autoSetup } = await import('./scripts/autoSetup.js');
     await autoSetup();
     await verifyDbConnection();
+    await loadRevokedTokens();
 
-    app.listen(PORT, HOST, () => {
+    httpServer = app.listen(PORT, HOST, () => {
       console.log('');
       console.log('====================================================');
       console.log(' FixIt PDAS Backend is LIVE ✓');
@@ -184,13 +321,23 @@ async function startWithRetry(attempt = 1) {
       console.log(` • Frontend (dev): http://localhost:5173`);
       console.log('====================================================');
 
-      // Schedule automated preventive maintenance reminder checks every 6 hours
+      // Schedule automated preventive maintenance due/overdue checks every hour (de-duplicated per schedule/day)
       runAutomatedPreventiveReminders();
-      setInterval(runAutomatedPreventiveReminders, 6 * 60 * 60 * 1000);
+      scheduledTimers.push(setInterval(runAutomatedPreventiveReminders, 60 * 60 * 1000));
+
+      // Schedule automated follow-up reminders for idle/pending job requests every hour (24h cooldown)
+      runAutomatedRequestReminders();
+      scheduledTimers.push(setInterval(runAutomatedRequestReminders, 60 * 60 * 1000));
 
       // Check urgent requests standard form 24h deadline every 15 minutes
       checkAndRemindOverdueUrgentRequests(pool).catch(() => {});
-      setInterval(() => checkAndRemindOverdueUrgentRequests(pool).catch(() => {}), 15 * 60 * 1000);
+      scheduledTimers.push(setInterval(() => checkAndRemindOverdueUrgentRequests(pool).catch(() => {}), 15 * 60 * 1000));
+
+      // Prune expired password reset OTP records hourly so abandoned tokens never accumulate
+      const pruneExpiredPasswordResets = () =>
+        pool.query('DELETE FROM password_resets WHERE expires_at < NOW()').catch(() => {});
+      pruneExpiredPasswordResets();
+      scheduledTimers.push(setInterval(pruneExpiredPasswordResets, 60 * 60 * 1000));
     });
   } catch (err) {
     console.error(`[server] Startup attempt ${attempt}/${MAX_RETRIES} failed: ${err.message}`);

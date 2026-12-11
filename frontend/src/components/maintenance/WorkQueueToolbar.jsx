@@ -1,19 +1,23 @@
 import React from 'react';
-import { Search, RotateCcw, Download, Users } from 'lucide-react';
+import { RotateCcw, Download, Users } from 'lucide-react';
+import { ListSearchField } from '../common/ListSearchField';
 import {
   MAINTENANCE_CATEGORIES,
   MAINTENANCE_URGENCIES,
   QUEUE_STATUS_OPTIONS,
-  QUEUE_SORT_OPTIONS
+  QUEUE_SORT_OPTIONS,
+  QUEUE_VIEWS
 } from './queueConfig';
 
 /* ==========================================================================
    One horizontal filter toolbar for the work queue.
-   Every control (search, category, urgency, status, assigned staff, sort) sits
-   on a single row and shares the same visual weight, so nothing stacks into
+   Every control (view, search, category, urgency, status, assigned staff, sort)
+   sits on a single row and shares the same visual weight, so nothing stacks into
    an oversized column. It collapses to one control per line only on phones.
    ========================================================================== */
 export const WorkQueueToolbar = ({
+  view,
+  onViewChange,
   search,
   onSearchChange,
   category,
@@ -32,7 +36,8 @@ export const WorkQueueToolbar = ({
   totalCount,
   onExport,
   exportLabel = 'Export (CSV)',
-  hideStatusFilter = false
+  hideStatusFilter = false,
+  hideViewFilter = false
 }) => {
   const isFiltered =
     Boolean(search) ||
@@ -48,18 +53,35 @@ export const WorkQueueToolbar = ({
         <label className="queue-toolbar__label" htmlFor="queue-search">
           Search
         </label>
-        <div className="queue-toolbar__search-wrap">
-          <Search size={14} aria-hidden="true" />
-          <input
-            id="queue-search"
-            type="search"
-            className="queue-toolbar__control queue-toolbar__control--search"
-            placeholder="Tracking no., location, requester…"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-          />
-        </div>
+        <ListSearchField
+          id="queue-search"
+          value={search}
+          onChange={(val) => onSearchChange?.(val)}
+          placeholder="Search tracking no., title, location, staff…"
+          ariaLabel="Search work queue"
+          inputStyle={{ height: '38px', fontSize: '12.5px' }}
+        />
       </div>
+
+      {!hideViewFilter && (
+        <div className="queue-toolbar__field">
+          <label className="queue-toolbar__label" htmlFor="queue-view">
+            View
+          </label>
+          <select
+            id="queue-view"
+            className="queue-toolbar__control"
+            value={view}
+            onChange={(e) => onViewChange(e.target.value)}
+          >
+            {QUEUE_VIEWS.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="queue-toolbar__field">
         <label className="queue-toolbar__label" htmlFor="queue-category">

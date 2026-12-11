@@ -53,8 +53,8 @@ describe('TRANSITIONS', () => {
     assert.deepEqual(TRANSITIONS['Returned'].sort(), ['Pending', 'Rejected']);
   });
 
-  it('lets a held ticket be released or rejected', () => {
-    assert.deepEqual(TRANSITIONS['On Hold'].sort(), ['Ongoing', 'Rejected']);
+  it('lets a held ticket be released, re-routed for verification, or rejected', () => {
+    assert.deepEqual([...TRANSITIONS['On Hold']].sort(), ['For Verification', 'Ongoing', 'Rejected', 'Under Review']);
   });
 
   it('routes a ticket awaiting signatures onward', () => {
@@ -284,7 +284,7 @@ describe('assertAgainstPolicy (dedicated action endpoints)', () => {
       }).ok, true
     );
   });
-  it('refuses a final approval the System Administrator never endorsed', () => {
+  it('refuses a final approval the PDAS Director never endorsed', () => {
     // approver-action only ever read TRANSITIONS, so the Approver could sign
     // off a request that had never been endorsed — the exact chain-skip the
     // manuscript forbids. The Approver waives only their OWN flag.
@@ -296,7 +296,7 @@ describe('assertAgainstPolicy (dedicated action endpoints)', () => {
     });
     assert.equal(r.ok, false);
     assert.equal(r.status, 403);
-    assert.match(r.message, /System Administrator/);
+    assert.match(r.message, /PDAS Director/);
   });
   it('refuses an evaluation opened before the Supervisor confirmed', () => {
     const r = assertAgainstPolicy({

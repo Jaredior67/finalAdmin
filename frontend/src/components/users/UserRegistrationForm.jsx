@@ -4,42 +4,37 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  RefreshCw,
+  Save,
   ShieldCheck,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { useToast } from '../../components/ui/Toast';
-import { ProfilePhotoPicker } from '../../components/common/ProfilePhotoPicker';
+import { Spinner } from '../../components/ui/Spinner';
 import { apiCreateUser } from '../../backend/api';
-
-// ─── Downscale helper ────────────────────────────────────────────────────────
-function readAndDownscale(file, maxPx = 400) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('The image could not be read.'));
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const scale = Math.min(1, maxPx / Math.max(img.width, img.height));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
-        } catch (error) {
-          reject(error);
-        }
-      };
-      img.onerror = () => reject(new Error('The image could not be decoded.'));
-      img.src = event.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
+import {
+  ALLOWED_GENDERS,
+  sanitizePhoneInput,
+  capitalizeWords,
+  validatePhone12,
+  validatePersonName,
+  validateEmail,
+  validateGender,
+  validateIdNumber,
+} from '../../utils/inputValidation';
+import {
+  getCurrentAcademicYearStart,
+  getAcademicYearOptions,
+} from '../../utils/academicTerm';
+import {
+  PasswordStrengthPanel,
+  PasswordMatchHint,
+} from '../common/PasswordStrengthPanel';
+import {
+  getPasswordValidationError,
+  generateStrongPassword,
+} from '../../utils/passwordPolicy';
 
 // ─── Searchable select ───────────────────────────────────────────────────────
 function SearchableSelect({
@@ -105,39 +100,84 @@ function SearchableSelect({
   );
 }
 
+const EXT_NAME_OPTIONS = ['Jr.', 'Sr.', 'II', 'III', 'IV', 'V'];
+const PDAS_OFFICE_NAME = 'Planning Development and Auxiliary Services Office';
+const USER_REG_DRAFT_KEY = 'fixit_user_registration_draft_v1';
+
+const readUserRegDraft = () => {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(USER_REG_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeUserRegDraft = (formState) => {
+  const { password: _pw, confirmPassword: _cpw, ...safeFields } = formState || {};
+  const payload = {
+    data: safeFields,
+    savedAt: new Date().toISOString(),
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(USER_REG_DRAFT_KEY, JSON.stringify(payload));
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+};
+
+const clearUserRegDraft = () => {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(USER_REG_DRAFT_KEY);
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+};
+
 // ─── Role config ───────────────────────────────────────────────────────────
 const ROLES = [
   {
     value: 'faculty',
     label: 'Faculty',
-    desc: 'Teaching & academic personnel',
+    desc: 'Teachers and academic staff',
   },
   {
     value: 'staff',
     label: 'Administrative Staff',
-    desc: 'Office & support personnel',
+    desc: 'Office and support staff',
   },
   {
     value: 'maintenance',
     label: 'Maintenance Personnel',
-    desc: 'Technicians & facility crew',
+    desc: 'Maintenance and repair staff',
+  },
+  {
+    value: 'admin',
+    label: 'PDAS Director',
+    desc: 'Reviews requests and assigns work orders',
   },
   {
     value: 'campus_admin',
     label: 'Campus Administrator',
-    desc: 'Executive work order approver',
+    desc: 'Approves work orders for the campus',
+  },
+  {
+    value: 'superadmin',
+    label: 'Super Administrator',
+    desc: 'Manages the system and user accounts',
   },
 ];
 
-const SPECIALIZATIONS = [
-  'Electrical & HVAC',
-  'Plumbing & Drainage',
-  'Carpentry & Masonry',
-  'Network & IT Infrastructure',
-  'General Campus Maintenance',
-];
-
-const GENDERS = ['Male', 'Female', 'Prefer not to say'];
+const DEFAULT_AY_START = getCurrentAcademicYearStart();
 
 const INITIAL_FORM = {
   role: 'faculty',
@@ -154,9 +194,9 @@ const INITIAL_FORM = {
   department: '',
   office: '',
   academicRank: '',
-  specialization: 'General Campus Maintenance',
-  availabilityStatus: 'available',
-  idPhotoUrl: '',
+  specialization: 'General Campus Facility',
+  termStartYear: String(DEFAULT_AY_START),
+  termEndYear: String(DEFAULT_AY_START + 1),
 };
 
 function SectionHeading({ title, subtitle }) {
@@ -201,19 +241,52 @@ export function UserRegistrationForm({
   onNavigate,
   onRegistered,
 }) {
-  const { departments = [], offices = [], refreshUserData } = useData() || {};
+  const { users = [], departments = [], offices = [], orgUnits = [], refreshUserData, refreshOrgUnits } = useData() || {};
   const { toast } = useToast() || {};
   const isModal = variant === 'modal';
+  const ayOptions = useMemo(() => getAcademicYearOptions(), []);
 
-  const [form, setForm] = useState({ ...INITIAL_FORM });
-  const [photoPreview, setPhotoPreview] = useState('');
-  const [photoName, setPhotoName] = useState('');
+  const [initialDraft] = useState(() => readUserRegDraft());
+  const [form, setForm] = useState(() => (
+    initialDraft?.data
+      ? { ...INITIAL_FORM, ...initialDraft.data, password: '', confirmPassword: '' }
+      : { ...INITIAL_FORM }
+  ));
+  const [draftSavedAt, setDraftSavedAt] = useState(() => initialDraft?.savedAt || null);
   const [submitting, setSubmitting] = useState(false);
   const [successData, setSuccessData] = useState(null);
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const formTopRef = useRef(null);
   const firstNameRef = useRef(null);
+
+  // Single active PDAS Director guard
+  const activePdasAdmin = useMemo(
+    () =>
+      users.find(
+        (u) =>
+          String(u.role || u.userType || '').toLowerCase() === 'admin' &&
+          String(u.status || 'active').toLowerCase() === 'active'
+      ) || null,
+    [users]
+  );
+  const adminBlocked = form.role === 'admin' && Boolean(activePdasAdmin);
+  const adminBlockedMessage = activePdasAdmin
+    ? `Cannot create a new PDAS Director while ${activePdasAdmin.name || activePdasAdmin.email} (${activePdasAdmin.email || 'active account'}) is still active. Please deactivate or archive the current PDAS Director in User Accounts first.`
+    : '';
+
+  // Preview the Immediate Supervisor who will be automatically assigned from Manage Offices (Faculty & Staff only)
+  const matchedOrgUnit = useMemo(() => {
+    const unitType = form.role === 'faculty'
+      ? 'department'
+      : (form.role === 'staff' ? 'office' : null);
+    const unitName = form.role === 'faculty' ? form.department : form.office;
+    if (!unitType || !unitName) return null;
+    return orgUnits.find(
+      (u) => u.type === unitType && String(u.name || '').toLowerCase() === String(unitName).trim().toLowerCase()
+    ) || null;
+  }, [orgUnits, form.role, form.department, form.office]);
 
   const setField = (key, value) => setForm((previous) => ({ ...previous, [key]: value }));
 
@@ -223,44 +296,38 @@ export function UserRegistrationForm({
     }
   };
 
-  const handlePhotoSelected = async (file) => {
-    if (!file) return;
-    setError('');
-    try {
-      const dataUrl = await readAndDownscale(file);
-      setPhotoPreview(dataUrl);
-      setPhotoName(file.name);
-      setField('idPhotoUrl', dataUrl);
-    } catch {
-      handlePhotoError('That photo could not be read. Please try a different image.');
-    }
-  };
-
-  const handlePhotoError = (message) => {
-    setError(message);
-    if (message && typeof toast === 'function') toast(message, 'error');
-  };
-
-  const handleRemovePhoto = () => {
-    setPhotoPreview('');
-    setPhotoName('');
-    setField('idPhotoUrl', '');
-  };
-
   const validate = () => {
-    if (!form.firstName.trim()) return 'First name is required.';
-    if (!form.lastName.trim()) return 'Last name is required.';
-    if (!form.idNumber.trim()) return 'ID number is required.';
-    if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      return 'A valid email address is required.';
-    }
-    if (!form.password || form.password.length < 8) {
-      return 'Password must be at least 8 characters.';
-    }
-    if (!/[A-Za-z]/.test(form.password) || !/[0-9]/.test(form.password)) {
-      return 'Password must include a letter and a number.';
-    }
+    if (adminBlocked) return adminBlockedMessage;
+    const firstErr = validatePersonName(form.firstName, 'First name', { required: true });
+    if (firstErr) return firstErr;
+    const midErr = validatePersonName(form.middleName, 'Middle name', { required: false });
+    if (midErr) return midErr;
+    const lastErr = validatePersonName(form.lastName, 'Last name', { required: true });
+    if (lastErr) return lastErr;
+    const genderErr = validateGender(form.gender, { required: true });
+    if (genderErr) return genderErr;
+    const phoneErr = validatePhone12(form.contactNumber, { required: false, label: 'Mobile number' });
+    if (phoneErr) return phoneErr;
+    const idErr = validateIdNumber(form.idNumber, { required: true });
+    if (idErr) return idErr;
+    const emailErr = validateEmail(form.email, { required: true });
+    if (emailErr) return emailErr;
+    const pwErr = getPasswordValidationError(form.password, {
+      firstName: form.firstName,
+      lastName: form.lastName,
+      email: form.email,
+      idNumber: form.idNumber,
+    });
+    if (pwErr) return pwErr;
     if (form.password !== form.confirmPassword) return 'Passwords do not match.';
+    const hasStart = Boolean(String(form.termStartYear || '').trim());
+    const hasEnd = Boolean(String(form.termEndYear || '').trim());
+    if (hasStart !== hasEnd) {
+      return 'Please choose both the school year start and end, or leave both blank.';
+    }
+    if (hasStart && hasEnd && Number(form.termEndYear) < Number(form.termStartYear)) {
+      return 'The school year end cannot be earlier than the start.';
+    }
     return null;
   };
 
@@ -277,7 +344,7 @@ export function UserRegistrationForm({
 
     setSubmitting(true);
     try {
-      await apiCreateUser({
+      const created = await apiCreateUser({
         firstName: form.firstName.trim(),
         middleName: form.middleName.trim() || null,
         lastName: form.lastName.trim(),
@@ -288,15 +355,24 @@ export function UserRegistrationForm({
         email: form.email.trim().toLowerCase(),
         password: form.password,
         role: form.role,
-        department: form.role === 'faculty' ? (form.department.trim() || null) : null,
-        office: (form.role === 'staff' || form.role === 'campus_admin') ? (form.office.trim() || null) : null,
+        department: form.role === 'faculty'
+          ? (form.department.trim() || null)
+          : (form.role === 'maintenance' ? PDAS_OFFICE_NAME : null),
+        office: form.role === 'admin' || form.role === 'maintenance'
+          ? PDAS_OFFICE_NAME
+          : (['staff', 'campus_admin', 'superadmin'].includes(form.role) ? (form.office.trim() || null) : null),
         academicRank: (form.role === 'faculty' || form.role === 'staff') ? (form.academicRank.trim() || null) : null,
-        specialization: form.role === 'maintenance' ? form.specialization : null,
-        availabilityStatus: form.role === 'maintenance' ? form.availabilityStatus : null,
-        idPhotoUrl: form.idPhotoUrl || null,
+        termStartYear: form.termStartYear ? Number(form.termStartYear) : null,
+        termEndYear: form.termEndYear ? Number(form.termEndYear) : null,
+        specialization: form.role === 'maintenance' ? (String(form.specialization || '').trim() || 'General Campus Facility') : null,
+        availabilityStatus: form.role === 'maintenance' ? 'available' : null,
       });
 
+      clearUserRegDraft();
+      setDraftSavedAt(null);
+
       if (typeof toast === 'function') toast('User account created successfully.', 'success');
+      if (typeof refreshOrgUnits === 'function') refreshOrgUnits();
 
       const account = {
         name: [form.firstName, form.middleName, form.lastName, form.extName]
@@ -305,8 +381,11 @@ export function UserRegistrationForm({
           .trim(),
         email: form.email.trim().toLowerCase(),
         role: ROLES.find((role) => role.value === form.role)?.label || form.role,
-        academicRank: form.academicRank.trim(),
+        rawRole: form.role,
+        academicRank: (form.role === 'faculty' || form.role === 'staff') ? form.academicRank.trim() : '',
+        specialization: form.role === 'maintenance' ? (String(form.specialization || '').trim() || 'General Campus Facility') : '',
         idNumber: form.idNumber.trim(),
+        supervisorName: created?.supervisorName || '',
       };
 
       setSuccessData(account);
@@ -325,13 +404,49 @@ export function UserRegistrationForm({
     }
   };
 
-  const handleRegisterAnother = () => {
-    setSuccessData(null);
+  // Automatically persist non-sensitive registration fields as a local draft while typing (passwords are never stored)
+  useEffect(() => {
+    if (successData || submitting) return undefined;
+    const hasInput = Boolean(
+      form.firstName.trim() ||
+      form.middleName.trim() ||
+      form.lastName.trim() ||
+      form.extName.trim() ||
+      form.gender ||
+      form.contactNumber.trim() ||
+      form.idNumber.trim() ||
+      form.email.trim() ||
+      form.department.trim() ||
+      form.office.trim() ||
+      form.academicRank.trim() ||
+      form.role !== INITIAL_FORM.role
+    );
+    if (!hasInput) return undefined;
+    const timer = setTimeout(() => {
+      const saved = writeUserRegDraft(form);
+      if (saved) setDraftSavedAt(saved.savedAt);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [form, successData, submitting]);
+
+  const handleDiscardDraft = () => {
+    clearUserRegDraft();
+    setDraftSavedAt(null);
     setForm({ ...INITIAL_FORM });
-    setPhotoPreview('');
-    setPhotoName('');
     setError('');
     setShowPassword(false);
+    setShowConfirmPassword(false);
+    if (typeof toast === 'function') toast('Saved registration draft discarded.', 'info');
+  };
+
+  const handleRegisterAnother = () => {
+    clearUserRegDraft();
+    setDraftSavedAt(null);
+    setSuccessData(null);
+    setForm({ ...INITIAL_FORM });
+    setError('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     requestAnimationFrame(() => firstNameRef.current?.focus());
   };
 
@@ -340,45 +455,77 @@ export function UserRegistrationForm({
 
   // ── Success screen ────────────────────────────────────────────────────────
   if (successData) {
+    const handleCopyEmail = () => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && successData.email) {
+        navigator.clipboard.writeText(successData.email).then(() => {
+          if (typeof toast === 'function') toast('Email copied to clipboard.', 'success');
+        }).catch(() => {});
+      }
+    };
+
     return (
       <div className={isModal ? 'registration-success registration-success--modal' : 'registration-success'}>
-        <div className="registration-success-icon">
-          <CheckCircle2 size={38} aria-hidden="true" />
+        <div className="registration-success-header">
+          <div className="registration-success-icon">
+            <CheckCircle2 size={18} aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="registration-success-title">Account Created</h2>
+            <p className="registration-success-copy">
+              The account is active immediately and ready for sign-in.
+            </p>
+          </div>
         </div>
-        <h2 className="registration-success-title">Account Created Successfully</h2>
-        <p className="registration-success-copy">
-          The personnel account is active immediately. Share the sign-in details below with the new user.
-        </p>
 
         <div className="registration-success-summary">
           {[
-            { label: 'Full Name', value: successData.name },
-            { label: 'Institutional ID', value: successData.idNumber },
-            { label: 'Email', value: successData.email },
+            { label: 'Full name', value: successData.name },
+            { label: 'ID number', value: successData.idNumber || 'Not assigned' },
+            { label: 'Email', value: successData.email, copyable: true },
             { label: 'Role', value: successData.role },
             ...(successData.academicRank
-              ? [{ label: 'Academic Rank', value: successData.academicRank }]
+              ? [{ label: 'Job title / rank', value: successData.academicRank }]
               : []),
-          ].map(({ label, value }) => (
+            ...(successData.specialization
+              ? [{ label: 'Specialization', value: successData.specialization }]
+              : []),
+            ...(successData.supervisorName
+              ? [{ label: 'Immediate supervisor', value: successData.supervisorName }]
+              : ((successData.rawRole === 'faculty' || successData.rawRole === 'staff')
+                  ? [{ label: 'Immediate supervisor', value: 'Not assigned yet — assign one in Manage Offices' }]
+                  : [])),
+          ].map(({ label, value, copyable }) => (
             <div className="registration-success-row" key={label}>
               <span className="registration-success-label">{label}</span>
-              <span className="registration-success-value">{value}</span>
+              <span className="registration-success-value">
+                <span>{value}</span>
+                {copyable && value && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleCopyEmail}
+                    style={{ padding: '2px 8px', fontSize: '11.5px', minHeight: '26px' }}
+                  >
+                    Copy
+                  </button>
+                )}
+              </span>
             </div>
           ))}
         </div>
 
         <div className="registration-success-actions">
           <button type="button" className="btn btn-secondary" onClick={handleRegisterAnother}>
-            <RefreshCw size={15} /> Register Another User
+            Register Another
           </button>
           {isModal ? (
             <button type="button" className="btn btn-primary" onClick={() => onClose?.()}>
-              <CheckCircle2 size={15} /> Done
+              Done
             </button>
           ) : (
             typeof onNavigate === 'function' && (
               <button type="button" className="btn btn-primary" onClick={() => onNavigate('user-management')}>
-                <Users size={15} /> View Personnel Directory
+                View Directory
               </button>
             )
           )}
@@ -388,6 +535,24 @@ export function UserRegistrationForm({
   }
 
   // ── Registration form ─────────────────────────────────────────────────────
+  const selectedRoleMeta = ROLES.find((r) => r.value === form.role) || ROLES[0];
+  const isSupervisorRole = form.role === 'faculty' || form.role === 'staff';
+  const isOfficeAdminRole = ['campus_admin', 'admin', 'superadmin'].includes(form.role);
+
+  const renderTermSelect = (fieldKey, ariaLabel) => (
+    <select
+      aria-label={ariaLabel}
+      className="form-select"
+      value={form[fieldKey]}
+      onChange={(event) => setField(fieldKey, event.target.value)}
+    >
+      <option value="">Not set</option>
+      {ayOptions.map((opt) => (
+        <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
+      ))}
+    </select>
+  );
+
   return (
     <div className={`registration-form${isModal ? ' registration-form--modal' : ''}`}>
       {!isModal && (
@@ -395,16 +560,49 @@ export function UserRegistrationForm({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <h1 className="page-title">User Registration</h1>
-              <span className="registration-superadmin-badge">Super Admin Only</span>
+              <span className="registration-superadmin-badge">Super Administrator Only</span>
             </div>
             <p className="page-subtitle">
-              Create a new personnel account. Accounts are immediately active — no approval queue.
+              Add a new user account. It can sign in right away — no approval needed.
             </p>
           </div>
         </div>
       )}
 
       <form ref={formTopRef} onSubmit={handleSubmit} noValidate>
+        {draftSavedAt && (
+          <div
+            role="status"
+            style={{
+              marginBottom: '14px',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              color: '#1e40af',
+              fontSize: '12.5px',
+              fontWeight: '600',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+              <Save size={14} aria-hidden="true" />
+              Draft auto-saved ({new Date(draftSavedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}). Passwords are not stored in drafts.
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleDiscardDraft}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '4px 10px', fontSize: '11.5px' }}
+            >
+              <Trash2 size={12} /> Clear draft
+            </button>
+          </div>
+        )}
         {error && (
           <div className={`registration-error${isModal ? ' registration-error--modal' : ''}`} role="alert">
             <AlertCircle size={18} aria-hidden="true" />
@@ -412,91 +610,237 @@ export function UserRegistrationForm({
           </div>
         )}
 
-        {/* ── SECTION 1: Role Selection ── */}
+        {/* ── SECTION 1: Role and Assignment ── */}
         <section className={sectionClass} style={sectionStyle}>
           <SectionHeading
-            title="Personnel Role"
-            subtitle="Select the account classification to configure institutional fields and access scope."
+            title="Role and Assignment"
+            subtitle="Choose what the user does, where they work, and the current school year."
           />
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-              gap: '10px',
-            }}
-          >
-            {ROLES.map((role) => {
-              const selected = form.role === role.value;
-              return (
-                <button
-                  key={role.value}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => setField('role', role.value)}
+
+          <div className="registration-field-grid registration-field-grid--2">
+            {/* Row 1, Col 1: User Role */}
+            <div className="form-group">
+              <label htmlFor="reg-personnel-role" className="form-label">
+                User Role <span className="label-required">*</span>
+              </label>
+              <select
+                id="reg-personnel-role"
+                className="form-select"
+                value={form.role}
+                onChange={(event) => {
+                  const nextRole = event.target.value;
+                  setForm((previous) => ({
+                    ...previous,
+                    role: nextRole,
+                    department: nextRole === 'faculty' ? previous.department : '',
+                    office: ['staff', 'campus_admin', 'superadmin'].includes(nextRole) ? previous.office : '',
+                    academicRank: ['faculty', 'staff'].includes(nextRole) ? previous.academicRank : '',
+                    specialization: nextRole === 'maintenance'
+                      ? (previous.specialization || 'General Campus Facility')
+                      : '',
+                  }));
+                  setError('');
+                }}
+                required
+              >
+                {ROLES.map((role) => (
+                  <option key={role.value} value={role.value}>
+                    {role.value === 'admin' && activePdasAdmin
+                      ? `${role.label} (already has an active account)`
+                      : role.label}
+                  </option>
+                ))}
+              </select>
+              {selectedRoleMeta?.desc && (
+                <p className="registration-field-hint">{selectedRoleMeta.desc}</p>
+              )}
+            </div>
+
+            {/* Row 1, Col 2: Role-contextual assignment or Term for Maintenance */}
+            {form.role === 'faculty' && (
+              <div className="form-group">
+                <label className="form-label">Department / College</label>
+                <SearchableSelect
+                  value={form.department}
+                  onChange={(value) => setField('department', value)}
+                  options={departments}
+                  placeholder="Select department / college…"
+                />
+                <p className="registration-field-hint">The department head will be set as this user's supervisor.</p>
+              </div>
+            )}
+
+            {form.role === 'staff' && (
+              <div className="form-group">
+                <label className="form-label">Office</label>
+                <SearchableSelect
+                  value={form.office}
+                  onChange={(value) => setField('office', value)}
+                  options={offices}
+                  placeholder="Select office…"
+                />
+                <p className="registration-field-hint">The office head will be set as this user's supervisor.</p>
+              </div>
+            )}
+
+            {form.role === 'admin' && (
+              <div className="form-group">
+                <label className="form-label">Office</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={PDAS_OFFICE_NAME}
+                  readOnly
+                  disabled
                   style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '10px',
-                    padding: '12px 14px',
-                    borderRadius: '8px',
-                    border: selected ? '1.5px solid #071746' : '1.5px solid #cbd5e1',
-                    background: 'var(--bg-card)',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    transition: 'border-color 0.15s ease',
+                    background: 'var(--bg-sunken)',
+                    color: 'var(--text-primary)',
+                    cursor: 'not-allowed',
                   }}
-                >
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: '16px',
-                      height: '16px',
-                      borderRadius: '50%',
-                      border: selected ? '5px solid #071746' : '1.5px solid #94a3b8',
-                      background: '#ffffff',
-                      flexShrink: 0,
-                      marginTop: '2px',
-                      boxSizing: 'border-box',
-                    }}
+                />
+                <p className="registration-field-hint">
+                  This is set automatically for the PDAS Director.
+                </p>
+              </div>
+            )}
+
+            {['campus_admin', 'superadmin'].includes(form.role) && (
+              <div className="form-group">
+                <label className="form-label">Office</label>
+                <SearchableSelect
+                  value={form.office}
+                  onChange={(value) => setField('office', value)}
+                  options={offices}
+                  placeholder="Select office name…"
+                />
+              </div>
+            )}
+
+            {form.role === 'maintenance' && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Specialization</label>
+                  <input
+                    className="form-input"
+                    type="text"
+                    value={form.specialization}
+                    onChange={(event) => setField('specialization', capitalizeWords(event.target.value))}
+                    placeholder="e.g. General Campus Facility, Electrical, HVAC, Plumbing"
                   />
-                  <span style={{ minWidth: 0 }}>
-                    <span
-                      style={{
-                        display: 'block',
-                        fontSize: '13.5px',
-                        fontWeight: '700',
-                        color: '#0f172a',
-                        lineHeight: 1.25,
-                      }}
-                    >
-                      {role.label}
-                    </span>
-                    <span
-                      style={{
-                        display: 'block',
-                        fontSize: '12px',
-                        color: '#64748b',
-                        marginTop: '2px',
-                        lineHeight: 1.35,
-                      }}
-                    >
-                      {role.desc}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+                  <p className="registration-field-hint">This appears when assigning work orders and schedules.</p>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">School Year Start</label>
+                  {renderTermSelect('termStartYear', 'School Year Start')}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">School Year End</label>
+                  {renderTermSelect('termEndYear', 'School Year End')}
+                </div>
+              </>
+            )}
+
+            {/* Row 2: Rank & Term Pair (Faculty / Staff) or Split Term Start & End (Admins) */}
+            {isSupervisorRole && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">Job Title / Rank</label>
+                  <input
+                    className="form-input"
+                    type="text"
+                    value={form.academicRank}
+                    onChange={(event) => setField('academicRank', capitalizeWords(event.target.value))}
+                    placeholder={form.role === 'faculty'
+                      ? 'e.g. Instructor I, Assistant Professor II'
+                      : 'e.g. Administrative Officer II, Administrative Aide III'}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">School Year (Start – End)</label>
+                  <div className="registration-term-pair">
+                    {renderTermSelect('termStartYear', 'School Year Start')}
+                    {renderTermSelect('termEndYear', 'School Year End')}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {isOfficeAdminRole && (
+              <>
+                <div className="form-group">
+                  <label className="form-label">School Year Start</label>
+                  {renderTermSelect('termStartYear', 'School Year Start')}
+                </div>
+                <div className="form-group">
+                  <label className="form-label">School Year End</label>
+                  {renderTermSelect('termEndYear', 'School Year End')}
+                </div>
+              </>
+            )}
           </div>
+
+          {adminBlocked && (
+            <div
+              role="alert"
+              style={{
+                marginTop: '12px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: '#fffbeb',
+                border: '1px solid #fde68a',
+                color: '#92400e',
+                fontSize: '12.5px',
+                fontWeight: '600',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '8px',
+              }}
+            >
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '1px', color: '#d97706' }} />
+              <span>{adminBlockedMessage}</span>
+            </div>
+          )}
+
+          {matchedOrgUnit && (
+            <div
+              style={{
+                marginTop: '12px',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                background: matchedOrgUnit.supervisorId ? '#ecfdf5' : '#fffbeb',
+                border: `1px solid ${matchedOrgUnit.supervisorId ? '#a7f3d0' : '#fde68a'}`,
+                color: matchedOrgUnit.supervisorId ? '#065f46' : '#92400e',
+                fontSize: '12.5px',
+                fontWeight: '600',
+              }}
+            >
+              {matchedOrgUnit.supervisorId ? (
+                <>
+                  Supervisor: <strong>{matchedOrgUnit.supervisorName}</strong> — automatically assigned as the{' '}
+                  <strong>
+                    {matchedOrgUnit.type === 'department'
+                      ? `${matchedOrgUnit.name} Program Head`
+                      : `${matchedOrgUnit.name} Head`}
+                  </strong>.
+                </>
+              ) : (
+                <>
+                  No supervisor is assigned to <strong>{matchedOrgUnit.name}</strong> yet. Assign a head in{' '}
+                  <strong>Manage Offices</strong> to link all members automatically.
+                </>
+              )}
+            </div>
+          )}
         </section>
 
         {/* ── SECTION 2: Personal Information ── */}
         <section className={sectionClass} style={sectionStyle}>
           <SectionHeading
             title="Personal Information"
-            subtitle="Use the full legal name recorded in the institution's personnel records."
+            subtitle="Enter the user's full name as it appears in official records."
           />
 
-          <div className="registration-field-grid">
+          <div className="registration-field-grid registration-field-grid--3">
             <div className="form-group">
               <label className="form-label">First Name <span className="label-required">*</span></label>
               <input
@@ -504,7 +848,7 @@ export function UserRegistrationForm({
                 className="form-input"
                 type="text"
                 value={form.firstName}
-                onChange={(event) => setField('firstName', event.target.value)}
+                onChange={(event) => setField('firstName', capitalizeWords(event.target.value))}
                 placeholder="Juan"
                 autoComplete="given-name"
                 required
@@ -516,7 +860,7 @@ export function UserRegistrationForm({
                 className="form-input"
                 type="text"
                 value={form.middleName}
-                onChange={(event) => setField('middleName', event.target.value)}
+                onChange={(event) => setField('middleName', capitalizeWords(event.target.value))}
                 placeholder="Santos"
                 autoComplete="additional-name"
               />
@@ -527,42 +871,70 @@ export function UserRegistrationForm({
                 className="form-input"
                 type="text"
                 value={form.lastName}
-                onChange={(event) => setField('lastName', event.target.value)}
+                onChange={(event) => setField('lastName', capitalizeWords(event.target.value))}
                 placeholder="Dela Cruz"
                 autoComplete="family-name"
                 required
               />
             </div>
             <div className="form-group">
-              <label className="form-label">Extension Name</label>
-              <input
-                className="form-input"
-                type="text"
-                value={form.extName}
-                onChange={(event) => setField('extName', event.target.value)}
-                placeholder="Jr., Sr., III"
-                autoComplete="honorific-suffix"
-              />
+              <label className="form-label">Suffix</label>
+              <select
+                className="form-select"
+                value={
+                  !form.extName
+                    ? ''
+                    : EXT_NAME_OPTIONS.includes(form.extName)
+                      ? form.extName
+                      : '__other__'
+                }
+                onChange={(event) => {
+                  const val = event.target.value;
+                  setField('extName', val === '__other__' ? ' ' : val);
+                }}
+              >
+                <option value="">None (Optional)</option>
+                {EXT_NAME_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+                <option value="__other__">Other (Specify…)</option>
+              </select>
+              {form.extName && !EXT_NAME_OPTIONS.includes(form.extName) && (
+                <input
+                  className="form-input"
+                  type="text"
+                  maxLength={20}
+                  value={form.extName.trimStart()}
+                  onChange={(event) => setField('extName', event.target.value || ' ')}
+                  placeholder="Enter custom suffix (e.g. VI, Ph.D.)"
+                  autoComplete="honorific-suffix"
+                  style={{ marginTop: '6px' }}
+                />
+              )}
             </div>
             <div className="form-group">
-              <label className="form-label">Gender</label>
+              <label className="form-label">Gender <span className="label-required">*</span></label>
               <select
                 className="form-select"
                 value={form.gender}
                 onChange={(event) => setField('gender', event.target.value)}
+                required
               >
-                <option value="">Select gender (optional)</option>
-                {GENDERS.map((gender) => <option key={gender} value={gender}>{gender}</option>)}
+                <option value="">Select gender</option>
+                {ALLOWED_GENDERS.map((gender) => <option key={gender} value={gender}>{gender}</option>)}
               </select>
             </div>
             <div className="form-group">
-              <label className="form-label">Contact Number</label>
+              <label className="form-label">Mobile Number</label>
               <input
                 className="form-input"
                 type="tel"
+                inputMode="numeric"
+                maxLength={11}
+                pattern="09[0-9]{9}"
                 value={form.contactNumber}
-                onChange={(event) => setField('contactNumber', event.target.value)}
-                placeholder="+63 917 123 4567"
+                onChange={(event) => setField('contactNumber', sanitizePhoneInput(event.target.value))}
+                placeholder="09123456789"
                 autoComplete="tel"
               />
             </div>
@@ -572,11 +944,11 @@ export function UserRegistrationForm({
         {/* ── SECTION 3: Credentials ── */}
         <section className={sectionClass} style={sectionStyle}>
           <SectionHeading
-            title="Credentials & Sign-In"
-            subtitle="Employee ID number, institutional email address, and initial password."
+            title="Sign-In Details"
+            subtitle="ID number, email address, and first password."
           />
 
-          <div className="registration-field-grid">
+          <div className="registration-field-grid registration-field-grid--2">
             <div className="form-group">
               <label className="form-label">ID Number <span className="label-required">*</span></label>
               <input
@@ -588,6 +960,7 @@ export function UserRegistrationForm({
                 autoComplete="off"
                 required
               />
+              <p className="registration-field-hint">Use letters, numbers, hyphens, or slashes.</p>
             </div>
             <div className="form-group">
               <label className="form-label">Email Address <span className="label-required">*</span></label>
@@ -602,16 +975,35 @@ export function UserRegistrationForm({
               />
             </div>
             <div className="form-group">
-              <label className="form-label">
-                Temporary Password <span className="label-required">*</span>
-              </label>
-              <div style={{ position: 'relative' }}>
+              <div className="pw-label-row">
+                <label className="form-label" style={{ marginBottom: 0 }}>
+                  Create Password <span className="label-required">*</span>
+                </label>
+                <button
+                  type="button"
+                  className="pw-generate-link"
+                  onClick={() => {
+                    const generated = generateStrongPassword(12);
+                    setForm((previous) => ({
+                      ...previous,
+                      password: generated,
+                      confirmPassword: generated,
+                    }));
+                    setShowPassword(true);
+                    setShowConfirmPassword(true);
+                    if (error) setError('');
+                  }}
+                >
+                  Generate strong password
+                </button>
+              </div>
+              <div style={{ position: 'relative', marginTop: '6px' }}>
                 <input
                   className="form-input"
                   type={showPassword ? 'text' : 'password'}
                   value={form.password}
                   onChange={(event) => setField('password', event.target.value)}
-                  placeholder="Temporary123"
+                  placeholder="Create a strong password"
                   autoComplete="new-password"
                   style={{ paddingRight: '44px' }}
                   required
@@ -620,158 +1012,57 @@ export function UserRegistrationForm({
                   type="button"
                   className="registration-password-toggle"
                   onClick={() => setShowPassword((previous) => !previous)}
-                  aria-label={showPassword ? 'Hide passwords' : 'Show passwords'}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   aria-pressed={showPassword}
                 >
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
-              <p className="registration-field-hint">At least 8 characters, including a letter and a number.</p>
+              <PasswordStrengthPanel
+                password={form.password}
+                context={{
+                  firstName: form.firstName,
+                  lastName: form.lastName,
+                  email: form.email,
+                  idNumber: form.idNumber,
+                }}
+              />
             </div>
             <div className="form-group">
               <label className="form-label">Confirm Password <span className="label-required">*</span></label>
-              <input
-                className="form-input"
-                type={showPassword ? 'text' : 'password'}
-                value={form.confirmPassword}
-                onChange={(event) => setField('confirmPassword', event.target.value)}
-                placeholder="Re-enter the temporary password"
-                autoComplete="new-password"
-                style={{
-                  borderColor: form.confirmPassword && form.password !== form.confirmPassword ? '#ef4444' : undefined,
-                }}
-                required
-              />
-              {form.confirmPassword && form.password !== form.confirmPassword && (
-                <p className="registration-field-error">Passwords do not match.</p>
-              )}
+              <div style={{ position: 'relative' }}>
+                <input
+                  className="form-input"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  value={form.confirmPassword}
+                  onChange={(event) => setField('confirmPassword', event.target.value)}
+                  placeholder="Re-enter the password"
+                  autoComplete="new-password"
+                  style={{
+                    paddingRight: '44px',
+                    borderColor: form.confirmPassword && form.password !== form.confirmPassword ? '#ef4444' : undefined,
+                  }}
+                  required
+                />
+                <button
+                  type="button"
+                  className="registration-password-toggle"
+                  onClick={() => setShowConfirmPassword((previous) => !previous)}
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  aria-pressed={showConfirmPassword}
+                >
+                  {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              <PasswordMatchHint password={form.password} confirmPassword={form.confirmPassword} />
             </div>
           </div>
-        </section>
-
-        {/* ── SECTION 4: Role-Specific Fields ── */}
-        <section className={sectionClass} style={sectionStyle}>
-          <SectionHeading
-            title={form.role === 'faculty' ? 'Academic Assignment'
-              : form.role === 'staff' ? 'Administrative Assignment'
-                : form.role === 'campus_admin' ? 'Campus Admin Assignment'
-                  : 'Maintenance Assignment'}
-            subtitle="Department, office, or technical trade assignment."
-          />
-
-          <div className="registration-field-grid">
-            {form.role === 'faculty' && (
-              <>
-                <div className="form-group">
-                  <label className="form-label">Academic Department / College</label>
-                  <SearchableSelect
-                    value={form.department}
-                    onChange={(value) => setField('department', value)}
-                    options={departments}
-                    placeholder="Select or type department / college…"
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Academic Rank / Plantilla Position</label>
-                  <input
-                    className="form-input"
-                    type="text"
-                    value={form.academicRank}
-                    onChange={(event) => setField('academicRank', event.target.value)}
-                    placeholder="e.g. Instructor I, Assistant Professor II"
-                  />
-                </div>
-              </>
-            )}
-
-            {form.role === 'staff' && (
-              <>
-                <div className="form-group">
-                  <label className="form-label">Administrative Office</label>
-                  <SearchableSelect
-                    value={form.office}
-                    onChange={(value) => setField('office', value)}
-                    options={offices}
-                    placeholder="Search or type office name…"
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Academic Rank / Plantilla Position</label>
-                  <input
-                    className="form-input"
-                    type="text"
-                    value={form.academicRank}
-                    onChange={(event) => setField('academicRank', event.target.value)}
-                    placeholder="e.g. Administrative Officer II, Administrative Aide III"
-                  />
-                </div>
-              </>
-            )}
-
-            {form.role === 'campus_admin' && (
-              <div className="form-group">
-                <label className="form-label">Office / Assignment</label>
-                <SearchableSelect
-                  value={form.office}
-                  onChange={(value) => setField('office', value)}
-                  options={offices}
-                  placeholder="Search or type office name…"
-                />
-              </div>
-            )}
-
-            {form.role === 'maintenance' && (
-              <>
-                <div className="form-group">
-                  <label className="form-label">Trade Specialization <span className="label-required">*</span></label>
-                  <select
-                    className="form-select"
-                    value={form.specialization}
-                    onChange={(event) => setField('specialization', event.target.value)}
-                  >
-                    {SPECIALIZATIONS.map((specialization) => (
-                      <option key={specialization} value={specialization}>{specialization}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Initial Duty Status</label>
-                  <select
-                    className="form-select"
-                    value={form.availabilityStatus}
-                    onChange={(event) => setField('availabilityStatus', event.target.value)}
-                  >
-                    <option value="available">Available</option>
-                    <option value="busy">Busy</option>
-                    <option value="off_duty">Off Duty</option>
-                  </select>
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        {/* ── SECTION 5: Profile Photo ── */}
-        <section className={sectionClass} style={sectionStyle}>
-          <SectionHeading
-            title="Profile Photo"
-            subtitle="Optional directory photo for personnel identification."
-          />
-          <ProfilePhotoPicker
-            value={photoPreview}
-            fileName={photoName}
-            onSelect={handlePhotoSelected}
-            onRemove={handleRemovePhoto}
-            onError={handlePhotoError}
-            disabled={submitting}
-            hint="JPG or PNG, recommended 400×400px. Take a photo with your camera or upload one from this device."
-          />
         </section>
 
         <div className="registration-form-actions">
           <div className="registration-form-note">
             <ShieldCheck size={15} aria-hidden="true" />
-            <span>Account is created as active. Share the temporary password securely.</span>
+            <span>Account is active right away. Share the password securely — the user can change it later in Settings.</span>
           </div>
           <div className="registration-form-buttons">
             {isModal ? (
@@ -798,9 +1089,12 @@ export function UserRegistrationForm({
             <button
               type="submit"
               className="btn btn-primary registration-submit"
-              disabled={submitting}
+              disabled={submitting || adminBlocked}
+              title={adminBlocked ? adminBlockedMessage : undefined}
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '8px', opacity: adminBlocked ? 0.55 : 1 }}
             >
-              {submitting ? 'Creating Account…' : 'Create Account'}
+              {submitting && <Spinner size={15} />}
+              <span>{submitting ? 'Creating Account…' : 'Create Account'}</span>
             </button>
           </div>
         </div>

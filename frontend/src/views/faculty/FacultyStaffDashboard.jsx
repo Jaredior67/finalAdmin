@@ -1,12 +1,17 @@
-import React from 'react';
-import { ArrowRight, FileText, ChevronRight } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, FileText } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { formatHeaderDate, formatTicketDate } from '../../components/common/TimeGreeting';
 import { PageHeader } from '../../components/common/PageHeader';
 import { ChartsRow, DonutCard, ColumnCard } from '../../components/common/DashboardCharts';
-import { PageTransition } from '../../components/common/PageTransition';
+import { DashboardSkeleton, useDelayedLoading } from '../../components/common/Skeleton';
+import { Modal } from '../../components/common/Modal';
+import { JobRequestPrintSheet } from '../../components/common/JobRequestPrintSheet';
+import { PrintPortal } from '../../components/common/PrintPortal';
+import { PrintActionControls } from '../../components/common/PrintActionControls';
+import { RequestTrackingModal } from '../../components/faculty/RequestTrackingModal';
 import {
   useRequestIntake,
   RequestIntakeActions,
@@ -14,6 +19,7 @@ import {
   RequestIntake
 } from '../../components/common/RequestIntake';
 import { filterMyRequests } from '../../utils/myRequests';
+import { getFirstName } from '../../utils/greeting';
 
 /* Stat tiles share one surface + renderer, driven by the `tiles` array so the
    dashboard cannot drift back into copy-pasted markup. */
@@ -52,13 +58,17 @@ const StatCard = ({ label, value, accent, onClick }) => (
 
 export const FacultyStaffDashboard = ({ onNavigate }) => {
   const { currentUser } = useAuth();
-  const { requisitions, setFocusedTicketRef } = useData();
+  const { requisitions, isLoadingRequisitions, setFocusedTicketRef } = useData();
+  const showSkeleton = useDelayedLoading(Boolean(isLoadingRequisitions) && requisitions.length === 0);
+  const [selectedTicketDetail, setSelectedTicketDetail] = useState(null);
+  const [selectedReqForPrint, setSelectedReqForPrint] = useState(null);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
 
   /* The same intake every other role uses. The header pair opens the chooser
      right here, so filing never routes away from the dashboard. */
   const intake = useRequestIntake({
     requester: currentUser,
-    onTrack: () => { if (onNavigate) onNavigate('faculty-history'); }
+    onTrack: () => { if (onNavigate) onNavigate('faculty-tickets'); }
   });
 
   const now = new Date();
@@ -71,46 +81,45 @@ export const FacultyStaffDashboard = ({ onNavigate }) => {
   const isOpen = (r) => r.status !== 'Completed' && r.status !== 'Rejected';
   const openTickets = myTickets.filter(isOpen);
   const pendingReview = myTickets.filter(r =>
-    ['Pending', 'Under Review', 'Pending Final Approval', 'Awaiting Signatures'].includes(r.status)
+    ['Pending', 'Pending Supervisor Approval', 'Under Review', 'For Verification', 'Pending Final Approval', 'Awaiting Signatures'].includes(r.status)
+  );
+  const ongoingTickets = myTickets.filter(r =>
+    r.status === 'Ongoing' || r.status === 'In Progress' || r.status === 'Approved'
   );
   const completedTickets = myTickets.filter(r => r.status === 'Completed');
-  const urgentOpen = myTickets.filter(r =>
-    isOpen(r) && (/high|urgent|emergency/i.test(String(r.urgency || '')) || r.requestType === 'Urgent Request' || r.category === 'Urgent Hazard')
-  );
-  const highRiskTickets = myTickets.filter(r => /high|urgent|emergency|critical/i.test(String(r.urgency || '')) || r.requestType === 'Urgent Request' || r.category === 'Urgent Hazard');
-  const mediumRiskTickets = myTickets.filter(r => /medium|moderate/i.test(String(r.urgency || '')));
-  const lowRiskTickets = myTickets.filter(r => /low/i.test(String(r.urgency || '')) || (!/high|urgent|emergency|critical|medium|moderate/i.test(String(r.urgency || ''))));
 
   const recentTickets = [...myTickets]
     .sort((a, b) => {
-      const isUrgentA = /high|urgent|emergency/i.test(String(a.urgency || '')) || a.requestType === 'Urgent Request' || a.category === 'Urgent Hazard';
-      const isUrgentB = /high|urgent|emergency/i.test(String(b.urgency || '')) || b.requestType === 'Urgent Request' || b.category === 'Urgent Hazard';
-      if (isUrgentA && !isUrgentB) return -1;
-      if (!isUrgentA && isUrgentB) return 1;
-      // First-come, first-served (earliest submitted first)
-      const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
+      // Newest requests first so newly submitted requests are immediately visible
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
       if (dateCmp !== 0) return dateCmp;
-      return String(a.controlNo || a.id || '').localeCompare(String(b.controlNo || b.id || ''));
+      const rawA = Number(a.id_raw || 0);
+      const rawB = Number(b.id_raw || 0);
+      if (rawA !== rawB) return rawB - rawA;
+      return String(b.controlNo || b.id || '').localeCompare(String(a.controlNo || a.id || ''));
     })
     .slice(0, 5);
 
-  const goTickets = () => onNavigate('faculty-history');
+  const goTickets = () => onNavigate('faculty-tickets');
   const goHistory = () => onNavigate('faculty-history');
 
   /* The four lifecycle tiles. Labels describe a state, never a nav item. */
   const tiles = [
     { label: 'Open Requests', value: openTickets.length, accent: '#001f9c', onClick: goTickets },
     { label: 'Pending Review', value: pendingReview.length, accent: '#f59e0b', onClick: goTickets },
-    { label: 'Urgent Priority', value: urgentOpen.length, accent: '#ef4444', onClick: goTickets },
+    { label: 'Ongoing Work', value: ongoingTickets.length, accent: '#4f46e5', onClick: goTickets },
     { label: 'Completed', value: completedTickets.length, accent: '#10b981', onClick: goHistory }
   ];
 
+  if (showSkeleton) {
+    return <DashboardSkeleton />;
+  }
+
   return (
-    <PageTransition>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingTop: '16px', fontFamily: "'Inter', Verdana, Geneva, Tahoma, sans-serif" }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', paddingTop: '16px', fontFamily: "'Inter', Verdana, Geneva, Tahoma, sans-serif" }}>
       <PageHeader
         breadcrumbs={['Faculty & Staff Portal', 'Dashboard']}
-        title={`Welcome, ${currentUser?.name || 'Faculty Member'}!`}
+        title={`Welcome, ${getFirstName(currentUser, 'Faculty Member')}`}
         description={`Facility Service Requests · ${formattedDate}`}
         action={<RequestIntakeActions intake={intake} />}
       />
@@ -128,400 +137,77 @@ export const FacultyStaffDashboard = ({ onNavigate }) => {
       ) : null}
 
       {/* Summary tiles — lifecycle counts, data-driven from the list above. */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
+      <div className="role-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
         {tiles.map((tile) => (
           <StatCard key={tile.label} {...tile} />
         ))}
       </div>
 
       {/* Statistics — consolidated pipeline breakdown without top redundant tiles */}
-      <ChartsRow
-        isEmpty={myTickets.length === 0}
-        emptyTitle="My request statistics"
-        emptyCopy="File your first request and this fills in."
-      >
-        <DonutCard
-          title="My Requests by Status"
-          icon="status"
-          list={myTickets}
-          pick={(r) => r.status}
-          palette="status"
-          unit="REQUESTS"
-          showLegend={false}
-          onSegmentClick={(label) => {
-            if (label === 'Completed') goHistory();
-            else goTickets();
-          }}
-          footer={
-            <div style={{
-              marginTop: '16px',
-              paddingTop: '14px',
-              borderTop: '1px solid #f1f5f9',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px'
-            }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: '11px',
-                fontWeight: '700',
-                color: '#64748b',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em'
-              }}>
-                <span>Operational Pipeline</span>
-                <span style={{ fontSize: '11px', fontWeight: '600', color: '#94a3b8', textTransform: 'none' }}>Click to filter</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={goHistory}
-                  aria-label="View all my requests"
-                  style={{
-                    background: 'var(--bg-sunken)',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#001f9c'; e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#e2e8f0'; e.currentTarget.style.background = 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#475569' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: '#334155' }}>Total Requests</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{myTickets.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="Filter pending review"
-                  style={{
-                    background: pendingReview.length > 0 ? '#fffbeb' : '#f8fafc',
-                    border: `1px solid ${pendingReview.length > 0 ? '#fde68a' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#f59e0b'; e.currentTarget.style.background = '#fef3c7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = pendingReview.length > 0 ? '#fde68a' : '#e2e8f0'; e.currentTarget.style.background = pendingReview.length > 0 ? '#fffbeb' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#f59e0b' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: pendingReview.length > 0 ? '#92400e' : '#334155' }}>Pending</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: pendingReview.length > 0 ? '#b45309' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{pendingReview.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="Filter ongoing work orders"
-                  style={{
-                    background: (openTickets.length - pendingReview.length) > 0 ? '#eef2ff' : '#f8fafc',
-                    border: `1px solid ${(openTickets.length - pendingReview.length) > 0 ? '#c7d2fe' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#6366f1'; e.currentTarget.style.background = '#e0e7ff'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = (openTickets.length - pendingReview.length) > 0 ? '#c7d2fe' : '#e2e8f0'; e.currentTarget.style.background = (openTickets.length - pendingReview.length) > 0 ? '#eef2ff' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#6366f1' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: (openTickets.length - pendingReview.length) > 0 ? '#3730a3' : '#334155' }}>Ongoing</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: (openTickets.length - pendingReview.length) > 0 ? '#4338ca' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{openTickets.length - pendingReview.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goHistory}
-                  aria-label="Filter completed repairs"
-                  style={{
-                    background: completedTickets.length > 0 ? '#f0fdf4' : '#f8fafc',
-                    border: `1px solid ${completedTickets.length > 0 ? '#bbf7d0' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#10b981'; e.currentTarget.style.background = '#dcfce7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = completedTickets.length > 0 ? '#bbf7d0' : '#e2e8f0'; e.currentTarget.style.background = completedTickets.length > 0 ? '#f0fdf4' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: completedTickets.length > 0 ? '#166534' : '#334155' }}>Completed</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: completedTickets.length > 0 ? '#15803d' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{completedTickets.length}</span>
-                </button>
-              </div>
-
-              {/* Urgent Priority Action Row */}
-              <button
-                type="button"
-                onClick={goTickets}
-                aria-label="View urgent and emergency priority tickets"
-                style={{
-                  background: urgentOpen.length > 0 ? '#fef2f2' : '#f8fafc',
-                  border: `1px solid ${urgentOpen.length > 0 ? '#fecdd3' : '#e2e8f0'}`,
-                  borderRadius: '8px',
-                  padding: '9px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease',
-                  textAlign: 'left'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = urgentOpen.length > 0 ? '#fecdd3' : '#e2e8f0'; e.currentTarget.style.background = urgentOpen.length > 0 ? '#fef2f2' : '#f8fafc'; }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
-                  <span style={{ fontSize: '12px', fontWeight: '600', color: urgentOpen.length > 0 ? '#991b1b' : '#475569' }}>
-                    Urgent Priority Requests
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{
-                    fontSize: '12px',
-                    fontWeight: '800',
-                    color: urgentOpen.length > 0 ? '#b91c1c' : '#64748b',
-                    fontVariantNumeric: 'tabular-nums'
-                  }}>
-                    {urgentOpen.length} {urgentOpen.length === 1 ? 'ticket' : 'tickets'}
-                  </span>
-                  <ChevronRight size={13} color={urgentOpen.length > 0 ? '#b91c1c' : '#94a3b8'} />
-                </div>
-              </button>
-            </div>
-          }
-        />
-        <DonutCard
-          title="My Requests by Urgency"
-          icon="urgency"
-          list={myTickets}
-          pick={(r) => r.urgency}
-          palette="urgency"
-          unit="REQUESTS"
-          showLegend={false}
-          onSegmentClick={() => goTickets()}
-          footer={
-            <div style={{
-              marginTop: '16px',
-              paddingTop: '14px',
-              borderTop: '1px solid #f1f5f9',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px'
-            }}>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                fontSize: '11px',
-                fontWeight: '700',
-                color: '#64748b',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em'
-              }}>
-                <span>Priority Breakdown</span>
-                <span style={{ fontSize: '11px', fontWeight: '600', color: '#94a3b8', textTransform: 'none' }}>Click to filter</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="Filter high risk and urgent requests"
-                  style={{
-                    background: highRiskTickets.length > 0 ? '#fef2f2' : '#f8fafc',
-                    border: `1px solid ${highRiskTickets.length > 0 ? '#fecdd3' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#dc2626'; e.currentTarget.style.background = '#fee2e2'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = highRiskTickets.length > 0 ? '#fecdd3' : '#e2e8f0'; e.currentTarget.style.background = highRiskTickets.length > 0 ? '#fef2f2' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#dc2626' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: highRiskTickets.length > 0 ? '#991b1b' : '#334155' }}>High Risk</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: highRiskTickets.length > 0 ? '#b91c1c' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{highRiskTickets.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="Filter medium risk requests"
-                  style={{
-                    background: mediumRiskTickets.length > 0 ? '#fffbeb' : '#f8fafc',
-                    border: `1px solid ${mediumRiskTickets.length > 0 ? '#fde68a' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#d97706'; e.currentTarget.style.background = '#fef3c7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = mediumRiskTickets.length > 0 ? '#fde68a' : '#e2e8f0'; e.currentTarget.style.background = mediumRiskTickets.length > 0 ? '#fffbeb' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#d97706' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: mediumRiskTickets.length > 0 ? '#92400e' : '#334155' }}>Medium Risk</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: mediumRiskTickets.length > 0 ? '#b45309' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{mediumRiskTickets.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="Filter low risk requests"
-                  style={{
-                    background: lowRiskTickets.length > 0 ? '#f0fdf4' : '#f8fafc',
-                    border: `1px solid ${lowRiskTickets.length > 0 ? '#bbf7d0' : '#e2e8f0'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#059669'; e.currentTarget.style.background = '#dcfce7'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = lowRiskTickets.length > 0 ? '#bbf7d0' : '#e2e8f0'; e.currentTarget.style.background = lowRiskTickets.length > 0 ? '#f0fdf4' : '#f8fafc'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#059669' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: lowRiskTickets.length > 0 ? '#166534' : '#334155' }}>Low Risk</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: lowRiskTickets.length > 0 ? '#15803d' : '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{lowRiskTickets.length}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={goTickets}
-                  aria-label="View all requests by priority"
-                  style={{
-                    background: 'var(--bg-sunken)',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.15s ease',
-                    textAlign: 'left'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#001f9c'; e.currentTarget.style.background = 'var(--bg-hover)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#e2e8f0'; e.currentTarget.style.background = 'var(--bg-sunken)'; }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#475569' }} />
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: '#334155' }}>Total Requests</span>
-                  </div>
-                  <span style={{ fontSize: '13px', fontWeight: '800', color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{myTickets.length}</span>
-                </button>
-              </div>
-
-              {/* Immediate Attention Callout */}
-              <button
-                type="button"
-                onClick={goTickets}
-                aria-label="View active urgent tickets requiring attention"
-                style={{
-                  background: urgentOpen.length > 0 ? '#fef2f2' : '#f8fafc',
-                  border: `1px solid ${urgentOpen.length > 0 ? '#fecdd3' : '#e2e8f0'}`,
-                  borderRadius: '8px',
-                  padding: '9px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.15s ease',
-                  textAlign: 'left'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.borderColor = urgentOpen.length > 0 ? '#fecdd3' : '#e2e8f0'; e.currentTarget.style.background = urgentOpen.length > 0 ? '#fef2f2' : '#f8fafc'; }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444' }} />
-                  <span style={{ fontSize: '12px', fontWeight: '600', color: urgentOpen.length > 0 ? '#991b1b' : '#475569' }}>
-                    Active Urgent / Emergency
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{
-                    fontSize: '12px',
-                    fontWeight: '800',
-                    color: urgentOpen.length > 0 ? '#b91c1c' : '#64748b',
-                    fontVariantNumeric: 'tabular-nums'
-                  }}>
-                    {urgentOpen.length} {urgentOpen.length === 1 ? 'ticket' : 'tickets'}
-                  </span>
-                  <ChevronRight size={13} color={urgentOpen.length > 0 ? '#b91c1c' : '#94a3b8'} />
-                </div>
-              </button>
-            </div>
-          }
-        />
-        <ColumnCard
-          title="Filed by Month"
-          icon="filed"
-          list={myTickets}
-          dateKey="date"
-          months={6}
-          pick={(r) => r.status}
-          palette="status"
-          totalLabel="your requests in this window"
-          footer={
+        <ChartsRow
+          isEmpty={myTickets.length === 0}
+          emptyTitle="My request statistics"
+          emptyCopy="File your first request and this fills in."
+        >
+          <DonutCard
+            title="My Requests by Status"
+            icon="status"
+            list={myTickets}
+            pick={(r) => r.status}
+            palette="status"
+            unit="REQUESTS"
+            showLegend={true}
+            onCardClick={goTickets}
+            onSegmentClick={(label) => {
+              if (label === 'Completed' || label === 'Rejected') goHistory();
+              else goTickets();
+            }}
+          />
+          <DonutCard
+            title="My Requests by Urgency"
+            icon="urgency"
+            list={myTickets}
+            pick={(r) => r.urgency}
+            palette="urgency"
+            unit="REQUESTS"
+            showLegend={true}
+            onCardClick={() => {
+              try { sessionStorage.removeItem('fixit_faculty_urgency_filter'); } catch { }
+              goTickets();
+            }}
+            onSegmentClick={(label) => {
+              try {
+                const s = String(label || '').toLowerCase();
+                const normalized = /high|urgent|emergency/i.test(s) ? 'High' : /medium/i.test(s) ? 'Medium' : /low/i.test(s) ? 'Low' : '';
+                if (normalized) sessionStorage.setItem('fixit_faculty_urgency_filter', normalized);
+                else sessionStorage.removeItem('fixit_faculty_urgency_filter');
+              } catch { }
+              goTickets();
+            }}
+          />
+          <ColumnCard
+            title="Filed by Month"
+            icon="filed"
+            list={myTickets}
+            dateKey="date"
+            months={6}
+            pick={(r) => r.status}
+            palette="status"
+            totalLabel="your requests in this window"
+            onCardClick={goHistory}
+            onColumnClick={() => goHistory()}
+            footer={
             <div style={{
               marginTop: '10px',
               paddingTop: '10px',
-              borderTop: '1px solid #f1f5f9',
+              borderTop: '1px solid var(--border-subtle, #e2e8f0)',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               fontSize: '11.5px',
               color: '#64748b'
             }}>
-              <span>Average Monthly Activity:</span>
+              <span>Monthly Average:</span>
               <span style={{ fontWeight: '700', color: '#0f172a' }}>
                 {(myTickets.length / 6).toFixed(1)} requests / mo
               </span>
@@ -562,10 +248,7 @@ export const FacultyStaffDashboard = ({ onNavigate }) => {
             {recentTickets.map(req => (
               <div
                 key={req.id}
-                onClick={() => {
-                  if (setFocusedTicketRef) setFocusedTicketRef(req.controlNo || req.id);
-                  goHistory();
-                }}
+                onClick={() => setSelectedTicketDetail(req)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -595,11 +278,65 @@ export const FacultyStaffDashboard = ({ onNavigate }) => {
         )}
       </div>
 
+      <RequestTrackingModal
+        request={selectedTicketDetail}
+        onClose={() => setSelectedTicketDetail(null)}
+        onRevise={(ticket) => {
+          setSelectedTicketDetail(null);
+          if (setFocusedTicketRef) setFocusedTicketRef(ticket.controlNo || ticket.id);
+          goTickets();
+        }}
+        onEvaluate={(ticket) => {
+          setSelectedTicketDetail(null);
+          if (setFocusedTicketRef) setFocusedTicketRef(ticket.controlNo || ticket.id);
+          goHistory();
+        }}
+        onPrint={(ticket) => {
+          setSelectedReqForPrint(ticket);
+          setIsPrintModalOpen(true);
+        }}
+      />
+
+      <Modal
+        isOpen={isPrintModalOpen}
+        onClose={() => setIsPrintModalOpen(false)}
+        className="jr-form-modal"
+        title="Official PDAS Job Request Form (QF-PDAS-DC-01)"
+        maxWidth="760px"
+        footer={
+          <div className="jr-print-modal-footer">
+            <span style={{ fontSize: '12px', color: '#64748b' }}>
+              Control number: {selectedReqForPrint?.controlNo || 'PENDING'}
+            </span>
+            <div className="jr-print-modal-actions">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsPrintModalOpen(false)}>
+                Close
+              </button>
+              <PrintActionControls
+                title={`QF-PDAS-DC-01 — ${selectedReqForPrint?.controlNo || selectedReqForPrint?.id || 'Job Request'}`}
+                filename={`QF-PDAS-DC-01_${selectedReqForPrint?.controlNo || selectedReqForPrint?.id || 'JobRequest'}.pdf`}
+              />
+            </div>
+          </div>
+        }
+      >
+        <div className="jr-preview-sheet-wrap">
+          <div style={{ minWidth: '600px', maxWidth: '780px', margin: '0 auto', background: 'var(--bg-card, #ffffff)' }}>
+            {selectedReqForPrint && <JobRequestPrintSheet req={selectedReqForPrint} />}
+          </div>
+        </div>
+      </Modal>
+
+      {selectedReqForPrint && (
+        <PrintPortal active={isPrintModalOpen}>
+          <JobRequestPrintSheet req={selectedReqForPrint} />
+        </PrintPortal>
+      )}
+
       {/* The dialogs host — the chooser, both forms and the print sheet.
           Mounted exactly once, last, exactly as the admin dashboard does. */}
       <RequestIntake intake={intake} />
 
-          </div>
-    </PageTransition>
+    </div>
   );
 };

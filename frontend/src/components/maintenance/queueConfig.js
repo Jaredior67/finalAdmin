@@ -4,7 +4,7 @@
    and the sort orders used by the unified field-technician work queue.
    ========================================================================== */
 
-import { Wrench, AlertTriangle, PlayCircle, CheckCircle2 } from 'lucide-react';
+import { Wrench, PlayCircle, CheckCircle2, FileSearch } from 'lucide-react';
 
 export const MAINTENANCE_CATEGORIES = [
   'Electrical',
@@ -14,11 +14,12 @@ export const MAINTENANCE_CATEGORIES = [
   'Mechanical'
 ];
 
-export const MAINTENANCE_URGENCIES = ['Urgent', 'High', 'Medium', 'Low'];
+export const MAINTENANCE_URGENCIES = ['High', 'Medium', 'Low'];
 
 /* Statuses are stored as display labels ("On Hold") but filtered as slugs
    ("on-hold") so the option values stay URL/CSV friendly. */
 export const QUEUE_STATUS_OPTIONS = [
+  { value: 'for-verification', label: 'For Verification' },
   { value: 'pending', label: 'Pending' },
   { value: 'approved', label: 'Approved' },
   { value: 'ongoing', label: 'Ongoing' },
@@ -33,9 +34,7 @@ export const QUEUE_SORT_OPTIONS = [
   { value: 'location', label: 'Location A–Z' }
 ];
 
-/* "Saved views" — the four queues that used to be three separate pages.
-   `filter` narrows the shared ticket list; the accent colour is used by the
-   queue cards and by the card border of urgent/high work orders. */
+/* "Saved views" — standard work queue partitions. */
 export const QUEUE_VIEWS = [
   {
     id: 'all',
@@ -46,12 +45,12 @@ export const QUEUE_VIEWS = [
     filter: () => true
   },
   {
-    id: 'urgent',
-    label: 'Urgent',
-    icon: AlertTriangle,
-    title: 'Urgent & High Priority Queue',
-    accent: '#dc2626',
-    filter: (t) => (t.urgency === 'Urgent' || t.urgency === 'High') && t.status !== 'Completed'
+    id: 'for-verification',
+    label: 'For Verification',
+    icon: FileSearch,
+    title: 'Requests Awaiting On-Site Verification',
+    accent: '#0d9488',
+    filter: (t) => t.status === 'For Verification' || (t.status !== 'Completed' && t.status !== 'Rejected' && t.verificationStatus !== 'verified')
   },
   {
     id: 'in-progress',
@@ -75,7 +74,7 @@ export const QUEUE_VIEWS = [
 export const LEGACY_TAB_VIEW = {
   'tech-dashboard': 'all',
   'tech-tasks': 'all',
-  'tech-emergency': 'urgent',
+  'tech-emergency': 'all',
   'tech-history': 'completed'
 };
 
@@ -130,12 +129,20 @@ export const isTicketAssignedToUser = (ticket, user) => {
   const userName = String(user.name || `${user.firstName || user.first_name || ''} ${user.lastName || user.last_name || ''}`).trim().toLowerCase();
   const userUsername = String(user.username || '').trim().toLowerCase();
 
-  // 1. Foreign key ID match (assignedToId or assigned_to)
+  // 1. Foreign key ID match (assignedToId/assigned_to or verifierId/verifier_id)
   const assigneeId = ticket.assignedToId != null
     ? String(ticket.assignedToId)
     : (ticket.assigned_to != null ? String(ticket.assigned_to) : null);
 
   if (userId && assigneeId && (userId === assigneeId || Number(userId) === Number(assigneeId))) {
+    return true;
+  }
+
+  const verifierId = ticket.verifierId != null
+    ? String(ticket.verifierId)
+    : (ticket.verifier_id != null ? String(ticket.verifier_id) : null);
+
+  if (userId && verifierId && ticket.status === 'For Verification' && (userId === verifierId || Number(userId) === Number(verifierId))) {
     return true;
   }
 

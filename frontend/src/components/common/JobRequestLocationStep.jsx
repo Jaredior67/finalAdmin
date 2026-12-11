@@ -1,7 +1,11 @@
-import React, { useMemo, useState, useEffect } from 'react';
-import { MapPin, CheckCircle2, QrCode, ScanLine, X } from 'lucide-react';
+import React, { useMemo, useState, useEffect, lazy, Suspense } from 'react';
+import { CheckCircle2, QrCode, ScanLine, X } from 'lucide-react';
 import { FormField, SelectInput, TextInput } from '../ui/FormField';
-import { CAMPUS_ROOM_QR_PRESETS, QrCodeScannerModal } from './QrCodeScannerModal';
+import { CAMPUS_ROOM_QR_PRESETS } from '../../utils/campusRoomQrPresets';
+
+const QrCodeScannerModal = lazy(() =>
+  import('./QrCodeScannerModal').then((m) => ({ default: m.QrCodeScannerModal }))
+);
 
 /* ==========================================================================
    Step 1 · Location
@@ -46,8 +50,15 @@ export const JobRequestLocationStep = ({
   autoOpenScanner = false
 }) => {
   const [isScannerOpen, setIsScannerOpen] = useState(Boolean(autoOpenScanner));
-  // qrBadge: truthy when last fill came from a scan (for the "scanned via QR" badge)
+  // qrBadge: truthy when last fill came from a scan (or pre-filled via ?qr= deep link)
   const [qrBadge, setQrBadge] = useState(null);
+  const [badgeDismissed, setBadgeDismissed] = useState(false);
+
+  const activeQrBadge = !badgeDismissed
+    ? (qrBadge || (value?.qrCodeRef && value?.building && value?.room
+      ? { building: value.building, floor: value.floor, room: value.room, qrCodeRef: value.qrCodeRef }
+      : null))
+    : null;
 
   useEffect(() => {
     if (autoOpenScanner) {
@@ -85,21 +96,29 @@ export const JobRequestLocationStep = ({
   /* When a QR code is successfully scanned, auto-fill every location field. */
   const handleScanSuccess = (scanData) => {
     const building = scanData.building || '';
-    const floor    = scanData.floor    || '';
-    const room     = scanData.room     || '';
+    const floor = scanData.floor || '';
+    const room = scanData.room || '';
     const location = scanData.location || joinLocation(building, floor, room);
     const qrCodeRef = scanData.qrCodeRef || '';
-    onChange({ building, floor, room, location, qrCodeRef });
+    const locationId = /^\d+$/.test(String(scanData.locationId ?? scanData.id ?? ''))
+      ? Number(scanData.locationId ?? scanData.id)
+      : null;
+    onChange({ building, floor, room, location, qrCodeRef, locationId });
+    setBadgeDismissed(false);
     setQrBadge({ building, floor, room, qrCodeRef });
     setIsScannerOpen(false);
   };
 
   /* Clearing the QR badge (re-scan / manual edit) resets the badge only;
      the selected values remain so the user can adjust them if needed. */
-  const clearQrBadge = () => setQrBadge(null);
+  const clearQrBadge = () => {
+    setBadgeDismissed(true);
+    setQrBadge(null);
+  };
 
   /* Any manual dropdown change dismisses the badge (user is overriding). */
   const patchAndClearBadge = (patch) => {
+    setBadgeDismissed(true);
     setQrBadge(null);
     onChange(patch);
   };
@@ -166,7 +185,7 @@ export const JobRequestLocationStep = ({
         </div>
 
         {/* ── QR confirmation badge (shown after a successful scan) ── */}
-        {qrBadge && (
+        {activeQrBadge && (
           <div
             role="status"
             aria-live="polite"
@@ -190,7 +209,7 @@ export const JobRequestLocationStep = ({
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0, flex: '1 1 200px' }}>
               <ScanLine size={16} style={{ flexShrink: 0, color: '#16a34a', marginTop: '2px' }} />
               <span style={{ overflowWrap: 'anywhere', lineHeight: 1.4 }}>
-                Scanned via QR: {joinLocation(qrBadge.building, qrBadge.floor, qrBadge.room) || qrBadge.qrCodeRef}
+                Scanned via QR: {joinLocation(activeQrBadge.building, activeQrBadge.floor, activeQrBadge.room) || activeQrBadge.qrCodeRef}
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0, marginLeft: 'auto' }}>
@@ -317,13 +336,17 @@ export const JobRequestLocationStep = ({
         </div>
       </div>
 
-      {/* QR scanner modal — local to this step, so it works in every form
-          (Standard Request Form, Urgent Report) without any prop threading. */}
-      <QrCodeScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        onScanSuccess={handleScanSuccess}
-      />
+      {/* QR scanner modal — lazy-loaded only when opened so 392 KB of QR scanner
+          libraries stay out of the initial page load bundle. */}
+      {isScannerOpen && (
+        <Suspense fallback={null}>
+          <QrCodeScannerModal
+            isOpen={isScannerOpen}
+            onClose={() => setIsScannerOpen(false)}
+            onScanSuccess={handleScanSuccess}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

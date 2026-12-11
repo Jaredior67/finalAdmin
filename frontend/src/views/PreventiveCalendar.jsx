@@ -13,7 +13,6 @@ import {
   Repeat,
   Bell,
   FileText,
-  Camera,
   Eye,
   X
 } from 'lucide-react';
@@ -24,6 +23,9 @@ import { PageHeader } from '../components/common/PageHeader';
 import { CategoryPill } from '../components/common/StatusBadge';
 import { useOptionalToast } from '../components/ui/Toast';
 import { apiGetPreventiveSchedules } from '../backend/api';
+import { TechnicianDropdownPicker } from '../components/common/TechnicianDropdownPicker';
+import { Spinner } from '../components/ui/Spinner';
+import { capitalizeFirstLetter, capitalizeWords } from '../utils/inputValidation';
 
 const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
@@ -85,10 +87,10 @@ const scheduleKey = (row) =>
     String(row.location || '').trim().toLowerCase()
   ].join('|');
 
-export const PreventiveCalendar = ({ isReadOnly = false }) => {
-  const { calendarEvents, addCalendarEvent, updateCalendarEvent, completeCalendarEvent, removeCalendarEvent, users } = useData();
-  const { currentUser, user, isAdmin, isCampusAdmin } = useAuth();
-  const loggedInUser = currentUser || user;
+export const PreventiveCalendar = ({ isReadOnly = false, onBack, backLabel }) => {
+  const { calendarEvents, requisitions, addCalendarEvent, updateCalendarEvent, completeCalendarEvent, removeCalendarEvent, users } = useData();
+  const { currentUser, isAdmin, isSuperAdmin } = useAuth();
+  const loggedInUser = currentUser;
   const isMaintenance =
     loggedInUser?.role === 'maintenance' ||
     loggedInUser?.role === 'technician' ||
@@ -100,8 +102,24 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [visibleMonth, setVisibleMonth] = useState(() => new Date());
   const [selectedDate, setSelectedDate] = useState(() => toISODate(new Date()));
+  const [activeKpiFilter, setActiveKpiFilter] = useState(null); // null | 'scheduled' | 'due_today' | 'overdue' | 'completed'
+  const [isMobileViewport, setIsMobileViewport] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 768 : false));
+  const [isMobileDaySheetOpen, setIsMobileDaySheetOpen] = useState(false);
+  const [selectedTaskDetail, setSelectedTaskDetail] = useState(null);
   const [serverSchedules, setServerSchedules] = useState(null);
   const [pendingRemove, setPendingRemove] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const sync = (e) => {
+      const mobile = e.matches;
+      setIsMobileViewport(mobile);
+      if (!mobile) setIsMobileDaySheetOpen(false);
+    };
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   // Mark done modal state
   const [markDoneTarget, setMarkDoneTarget] = useState(null);
@@ -118,7 +136,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
   const [isRescheduling, setIsRescheduling] = useState(false);
 
   // Maintenance filter tab: 'my' (assigned to me) vs 'all' (all campus tasks)
-  const [maintenanceFilter, setMaintenanceFilter] = useState('all');
+  const [maintenanceFilter, setMaintenanceFilter] = useState('my');
 
   // Photo viewer modal
   const [photoViewerUrl, setPhotoViewerUrl] = useState(null);
@@ -217,16 +235,33 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
     return [...fromServer, ...fromDevice];
   }, [serverSchedules, calendarEvents]);
 
+  const isAssignedToMe = useCallback(
+    (event) => {
+      if (!loggedInUser) return false;
+      const myId = String(loggedInUser.id || '');
+      const myName = String(loggedInUser.name || `${loggedInUser.first_name || ''} ${loggedInUser.last_name || ''}`).trim().toLowerCase();
+      const inCharge = String(event.inCharge || event.assignedTechName || '').trim().toLowerCase();
+      const assignedId = String(event.assignedTo || '');
+      return (myId && assignedId === myId) || (myName && inCharge.includes(myName));
+    },
+    [loggedInUser]
+  );
+
+  const scopedEvents = useMemo(
+    () => (isMaintenance && maintenanceFilter === 'my' ? allEvents.filter(isAssignedToMe) : allEvents),
+    [allEvents, isMaintenance, maintenanceFilter, isAssignedToMe]
+  );
+
   const eventsByDate = useMemo(() => {
     const map = new Map();
-    allEvents.forEach((event) => {
+    scopedEvents.forEach((event) => {
       if (!event?.date) return;
       if (!map.has(event.date)) map.set(event.date, []);
       map.get(event.date).push(event);
     });
     map.forEach((list) => list.sort((a, b) => String(a.time).localeCompare(String(b.time))));
     return map;
-  }, [allEvents]);
+  }, [scopedEvents]);
 
   const monthDays = useMemo(() => {
     const year = visibleMonth.getFullYear();
@@ -242,33 +277,15 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
   }, [visibleMonth]);
 
   const monthPrefix = `${visibleMonth.getFullYear()}-${String(visibleMonth.getMonth() + 1).padStart(2, '0')}`;
-  const monthEventCount = allEvents.filter((e) => String(e.date || '').startsWith(monthPrefix)).length;
-
-  /* Legend chips are derived from the categories actually on the board. */
-  const legendCategories = useMemo(() => {
-    const seen = new Set();
-    allEvents.forEach((event) => {
-      if (event?.category) seen.add(event.category);
-    });
-    return [...seen].sort((a, b) => String(a).localeCompare(String(b)));
-  }, [allEvents]);
+  const monthEventCount = scopedEvents.filter((e) => String(e.date || '').startsWith(monthPrefix)).length;
 
   const eventsForDate = eventsByDate.get(selectedDate) || [];
   const todayISO = toISODate(new Date());
-  const canRemove = !isReadOnly && (Boolean(isAdmin) || Boolean(isCampusAdmin));
-  const canSchedule = !isReadOnly && (Boolean(isAdmin) || Boolean(isCampusAdmin) || isMaintenance || !loggedInUser);
-
-  const isAssignedToMe = useCallback(
-    (event) => {
-      if (!loggedInUser) return false;
-      const myId = String(loggedInUser.id || '');
-      const myName = String(loggedInUser.name || `${loggedInUser.first_name || ''} ${loggedInUser.last_name || ''}`).trim().toLowerCase();
-      const inCharge = String(event.inCharge || event.assignedTechName || '').trim().toLowerCase();
-      const assignedId = String(event.assignedTo || '');
-      return (myId && assignedId === myId) || (myName && inCharge.includes(myName));
-    },
-    [loggedInUser]
-  );
+  const isSelectedDatePast = selectedDate < todayISO;
+  const canManageSchedules = !isReadOnly && (Boolean(isAdmin) || Boolean(isSuperAdmin) || !loggedInUser);
+  const canRemove = canManageSchedules;
+  const canSchedule = canManageSchedules;
+  const canMarkOverdueDone = !isReadOnly && (Boolean(isAdmin) || Boolean(isSuperAdmin));
 
   const shownStatus = (event) => {
     const status = event.status || 'Scheduled';
@@ -278,28 +295,55 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
     return status;
   };
 
-  // Metric computations matching the prototype cards
-  const scheduledCount = allEvents.filter(
+  // Metric computations scoped consistently with active maintenance filter
+  const scheduledEvents = scopedEvents.filter(
     (e) => (e.status === 'Scheduled' || e.status === 'In Progress') && e.date >= todayISO
-  ).length;
-
-  const dueTodayCount = allEvents.filter(
+  );
+  const dueTodayEvents = scopedEvents.filter(
     (e) => e.date === todayISO && e.status !== 'Completed' && e.status !== 'Cancelled'
-  ).length;
-
-  const overdueCount = allEvents.filter(
+  );
+  const overdueEvents = scopedEvents.filter(
     (e) => e.date < todayISO && e.status !== 'Completed' && e.status !== 'Cancelled'
-  ).length;
+  );
+  const completedEvents = scopedEvents.filter((e) => e.status === 'Completed');
+
+  const scheduledCount = scheduledEvents.length;
+  const dueTodayCount = dueTodayEvents.length;
+  const overdueCount = overdueEvents.length;
+  const completedCount = completedEvents.length;
 
   const myOverdueCount = allEvents.filter(
     (e) => e.date < todayISO && e.status !== 'Completed' && e.status !== 'Cancelled' && isAssignedToMe(e)
   ).length;
 
-  const completedCount = allEvents.filter((e) => e.status === 'Completed').length;
+  const kpiFilteredEvents = useMemo(() => {
+    if (!activeKpiFilter) return null;
+    if (activeKpiFilter === 'scheduled') {
+      return [...scheduledEvents].sort((a, b) => a.date.localeCompare(b.date));
+    }
+    if (activeKpiFilter === 'due_today') {
+      return [...dueTodayEvents].sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    }
+    if (activeKpiFilter === 'overdue') {
+      return [...overdueEvents].sort((a, b) => a.date.localeCompare(b.date));
+    }
+    if (activeKpiFilter === 'completed') {
+      return [...completedEvents].sort((a, b) => b.date.localeCompare(a.date));
+    }
+    return null;
+  }, [activeKpiFilter, scheduledEvents, dueTodayEvents, overdueEvents, completedEvents]);
+
+  const kpiFilterLabel = {
+    scheduled: 'Scheduled Tasks',
+    due_today: 'Due Today',
+    overdue: 'Overdue Tasks',
+    completed: 'Completed Tasks'
+  }[activeKpiFilter] || '';
 
   const goToMonth = (offset) => {
     const next = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + offset, 1);
     setVisibleMonth(next);
+    setActiveKpiFilter(null);
     const [year, month] = selectedDate.split('-').map(Number);
     if (year !== next.getFullYear() || month !== next.getMonth() + 1) {
       setSelectedDate(toISODate(next));
@@ -310,21 +354,190 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
     const today = new Date();
     setVisibleMonth(today);
     setSelectedDate(toISODate(today));
+    setActiveKpiFilter(null);
   };
 
-  const selectDate = (date) => setSelectedDate(date);
+  const selectDate = (date) => {
+    setSelectedDate(date);
+    setActiveKpiFilter(null);
+    if (isMobileViewport) {
+      setIsMobileDaySheetOpen(true);
+    }
+  };
+
+  const jumpToDate = (dateStr) => {
+    if (!dateStr) return;
+    const [y, m] = dateStr.split('-').map(Number);
+    if (y && m) setVisibleMonth(new Date(y, m - 1, 1));
+    setSelectedDate(dateStr);
+    setActiveKpiFilter(null);
+    if (isMobileViewport) {
+      setIsMobileDaySheetOpen(true);
+    }
+  };
 
   const openSchedule = () => {
+    if (selectedDate < todayISO) {
+      toast?.('Cannot schedule a task on a past date. Select today or an upcoming date.', 'error');
+      return;
+    }
+    setIsMobileDaySheetOpen(false);
     setForm(blankForm());
     setIsScheduleModalOpen(true);
   };
 
   const setField = (patch) => setForm((current) => ({ ...current, ...patch }));
 
+  const parseTimeMins = (val) => {
+    if (!val) return null;
+    const raw = String(val).trim();
+    const m12 = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+    if (m12) {
+      let h = Number(m12[1]);
+      const m = Number(m12[2]);
+      const mer = m12[3].toUpperCase();
+      if (mer === 'AM' && h === 12) h = 0;
+      if (mer === 'PM' && h !== 12) h += 12;
+      return h * 60 + m;
+    }
+    const m24 = raw.match(/^(\d{1,2}):(\d{2})/);
+    if (m24) return Number(m24[1]) * 60 + Number(m24[2]);
+    return null;
+  };
+
+  const formatTime12 = (val) => {
+    const mins = typeof val === 'number' ? val : parseTimeMins(val);
+    if (mins === null) return '';
+    const h24 = Math.floor(mins / 60);
+    const m = mins % 60;
+    const mer = h24 >= 12 ? 'PM' : 'AM';
+    return `${h24 % 12 || 12}:${String(m).padStart(2, '0')} ${mer}`;
+  };
+
+  const parseTimeWindow = (windowStr) => {
+    const parts = String(windowStr || '08:00 AM - 12:00 PM').split(/\s*[-–—]\s*/);
+    const startMin = parseTimeMins(parts[0]) ?? 8 * 60;
+    const endMin = parseTimeMins(parts[1]) ?? Math.min(startMin + 60, 23 * 60 + 59);
+    return { startMin, endMin };
+  };
+
+  const getTechnicianWorkload = (tech) => {
+    if (!tech) return { status: 'available', activeCount: 0 };
+    const techIdStr = String(tech.id || '');
+    const techNameLow = String(tech.name || `${tech.first_name || tech.firstName || ''} ${tech.last_name || tech.lastName || ''}`).trim().toLowerCase();
+    const activeJobs = (requisitions || []).filter((r) => {
+      if (r.isArchived) return false;
+      const isOngoing = r.status === 'Ongoing' || r.status === 'In Progress' || r.status === 'Approved';
+      if (!isOngoing) return false;
+      const matchesId = (r.assignedToId && String(r.assignedToId) === techIdStr) || String(r.assignedTo || '') === techIdStr;
+      const matchesName = techNameLow && String(r.assignedTo || '').trim().toLowerCase() === techNameLow;
+      return matchesId || matchesName;
+    });
+    const baseStatus = String(tech.availabilityStatus || tech.availability_status || 'available').toLowerCase();
+    return {
+      status: baseStatus === 'off_duty' ? 'off_duty' : 'available',
+      activeCount: activeJobs.length
+    };
+  };
+
+  const getTechnicianConflict = (tech, dateStr, timeWindowStr, excludeEventId = null) => {
+    if (!tech || !dateStr) return null;
+    const { startMin, endMin } = parseTimeWindow(timeWindowStr);
+    if (endMin <= startMin) return null;
+
+    const techIdStr = String(tech.id || '');
+    const techNameLow = String(tech.name || `${tech.first_name || tech.firstName || ''} ${tech.last_name || tech.lastName || ''}`).trim().toLowerCase();
+
+    // 1. Check active Job Requests
+    for (const r of (requisitions || [])) {
+      if (r.isArchived) continue;
+      if (!['Approved', 'Ongoing', 'In Progress'].includes(r.status)) continue;
+      const rDate = String(r.scheduledDate || '').slice(0, 10);
+      if (rDate !== dateStr) continue;
+      const matchesTech =
+        (r.assignedToId && String(r.assignedToId) === techIdStr) ||
+        String(r.assignedTo || '') === techIdStr ||
+        (techNameLow && String(r.assignedTo || '').trim().toLowerCase() === techNameLow);
+      if (!matchesTech) continue;
+      const rStart = parseTimeMins(r.scheduledStartTime);
+      if (rStart === null) continue;
+      const rEnd = parseTimeMins(r.scheduledEndTime) ?? Math.min(rStart + 60, 23 * 60 + 59);
+      if (startMin < rEnd && rStart < endMin) {
+        return {
+          ref: r.controlNo || r.ticket_no || `#${r.id}`,
+          timeLabel: `${formatTime12(rStart)}–${formatTime12(rEnd)}`
+        };
+      }
+    }
+
+    // 2. Check other scheduled Preventive Calendar tasks
+    for (const ev of allEvents) {
+      if (excludeEventId && (String(ev.id) === String(excludeEventId) || String(ev.serverId) === String(excludeEventId))) continue;
+      if (ev.status !== 'Scheduled') continue;
+      const evDate = String(ev.date || '').slice(0, 10);
+      if (evDate !== dateStr) continue;
+      const matchesTech =
+        (ev.assignedTo && String(ev.assignedTo) === techIdStr) ||
+        (techNameLow && String(ev.inCharge || ev.assignedTechName || '').trim().toLowerCase() === techNameLow);
+      if (!matchesTech) continue;
+      const { startMin: evStart, endMin: evEnd } = parseTimeWindow(ev.time);
+      if (startMin < evEnd && evStart < endMin) {
+        return {
+          ref: ev.title || 'Preventive Task',
+          timeLabel: `${formatTime12(evStart)}–${formatTime12(evEnd)}`
+        };
+      }
+    }
+
+    return null;
+  };
+
+  const formatTechnicianOption = (tech, dateStr, timeWindowStr, excludeEventId = null) => {
+    const name = String(tech.name || `${tech.first_name || tech.firstName || ''} ${tech.last_name || tech.lastName || ''}`).trim();
+    const spec = tech.specialization || tech.title || 'General Maintenance';
+    const wl = getTechnicianWorkload(tech);
+    const conflict = getTechnicianConflict(tech, dateStr, timeWindowStr, excludeEventId);
+    const badgeText = conflict
+      ? 'Unavailable'
+      : wl.status === 'off_duty'
+        ? 'Off Duty'
+        : wl.activeCount > 0
+          ? `${wl.activeCount} active`
+          : 'Available';
+    const badgeColor = conflict || wl.status === 'off_duty'
+      ? '#dc2626'
+      : wl.activeCount >= 3
+        ? '#d97706'
+        : '#059669';
+    const badgeBg = conflict || wl.status === 'off_duty'
+      ? '#fee2e2'
+      : wl.activeCount >= 3
+        ? '#fef3c7'
+        : wl.activeCount > 0
+          ? '#ecfdf5'
+          : '#d1fae5';
+    return {
+      name,
+      spec,
+      conflict,
+      badgeText,
+      badgeColor,
+      badgeBg,
+      disabled: Boolean(conflict)
+    };
+  };
+
   const handleAddEvent = async (e) => {
     e.preventDefault();
     const typed = String(form.inCharge || '').trim();
     const matched = technicians.find((t) => String(t.name || `${t.first_name || ''} ${t.last_name || ''}`).trim() === typed);
+    if (matched) {
+      const conflict = getTechnicianConflict(matched, selectedDate, form.time);
+      if (conflict) {
+        toast?.(`${typed} is unavailable for this schedule (${conflict.ref}, ${conflict.timeLabel}).`, 'error');
+        return;
+      }
+    }
     try {
       await addCalendarEvent({
         ...form,
@@ -336,8 +549,8 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
       setIsScheduleModalOpen(false);
       setForm(blankForm());
       await fetchSchedules();
-    } catch {
-      toast?.('Failed to schedule maintenance.', 'error');
+    } catch (err) {
+      toast?.(err?.message || 'Failed to schedule maintenance.', 'error');
     }
   };
 
@@ -355,6 +568,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
   };
 
   const handleOpenReschedule = (event) => {
+    setIsMobileDaySheetOpen(false);
     setRescheduleTarget(event);
     setRescheduleDate(event.date || todayISO);
     setRescheduleTime(event.time || '08:00 AM - 12:00 PM');
@@ -364,11 +578,22 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
   const handleSaveReschedule = async (e) => {
     e.preventDefault();
     if (!rescheduleTarget) return;
+    if (!rescheduleDate || rescheduleDate < todayISO) {
+      toast?.('Cannot reschedule a maintenance task to a past date. Choose today or an upcoming date.', 'error');
+      return;
+    }
+    const matched = technicians.find(
+      (t) => String(t.name || `${t.first_name || ''} ${t.last_name || ''}`).trim() === rescheduleInCharge.trim()
+    );
+    if (matched) {
+      const conflict = getTechnicianConflict(matched, rescheduleDate, rescheduleTime, rescheduleTarget.id);
+      if (conflict) {
+        toast?.(`${rescheduleInCharge.trim()} is unavailable for this schedule (${conflict.ref}, ${conflict.timeLabel}).`, 'error');
+        return;
+      }
+    }
     setIsRescheduling(true);
     try {
-      const matched = technicians.find(
-        (t) => String(t.name || `${t.first_name || ''} ${t.last_name || ''}`).trim() === rescheduleInCharge.trim()
-      );
       if (updateCalendarEvent) {
         await updateCalendarEvent(rescheduleTarget.id, {
           serverId: rescheduleTarget.serverId,
@@ -385,14 +610,15 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
       toast?.('Preventive maintenance task rescheduled.', 'success');
       setRescheduleTarget(null);
       await fetchSchedules();
-    } catch {
-      toast?.('Could not reschedule task.', 'error');
+    } catch (err) {
+      toast?.(err?.message || 'Could not reschedule task.', 'error');
     } finally {
       setIsRescheduling(false);
     }
   };
 
   const handleOpenMarkDone = (event) => {
+    setIsMobileDaySheetOpen(false);
     setMarkDoneTarget(event);
     setMarkDoneRemarks('');
     setMarkDonePhoto(null);
@@ -437,16 +663,27 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
     reader.readAsDataURL(file);
   };
 
+  const isMarkDoneOverdueOverride = Boolean(
+    markDoneTarget && shownStatus(markDoneTarget) === 'Overdue' && canMarkOverdueDone
+  );
+
   const handleConfirmDone = async () => {
     if (!markDoneTarget) return;
+    if (isMarkDoneOverdueOverride && !markDoneRemarks.trim()) {
+      toast?.('Please enter remarks explaining the late completion of this overdue task.', 'error');
+      return;
+    }
     setIsMarkingDone(true);
     try {
       await completeCalendarEvent(markDoneTarget, {
-        remarks: markDoneRemarks,
+        remarks: markDoneRemarks.trim(),
         photoUrl: markDonePhoto,
         photoName: markDonePhotoName
       });
-      toast?.('Task marked as completed.', 'success');
+      toast?.(
+        isMarkDoneOverdueOverride ? 'Overdue task marked as completed.' : 'Task marked as completed.',
+        'success'
+      );
       setMarkDoneTarget(null);
       setMarkDoneRemarks('');
       setMarkDonePhoto(null);
@@ -454,7 +691,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
       await fetchSchedules();
     } catch (err) {
       console.error('Error completing task:', err);
-      toast?.('Could not mark task as completed. Please try again.', 'error');
+      toast?.(err?.message || 'Could not mark task as completed. Please try again.', 'error');
     } finally {
       setIsMarkingDone(false);
     }
@@ -466,33 +703,136 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
     day: 'numeric'
   });
 
+  const dayPanelSubtitle = activeKpiFilter
+    ? `${(kpiFilteredEvents || []).length} matching task${(kpiFilteredEvents || []).length === 1 ? '' : 's'}`
+    : `${eventsForDate.length} scheduled`;
+
+  const renderDayPanelBody = () => {
+    const displayedEvents = activeKpiFilter ? (kpiFilteredEvents || []) : eventsForDate;
+    return (
+      <>
+        {displayedEvents.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '32px 12px' }}>
+            <CalendarIcon size={32} style={{ color: '#cbd5e1', marginBottom: '10px' }} />
+            <div style={{ color: '#64748b', fontSize: '13.5px', fontWeight: '600' }}>
+              {activeKpiFilter
+                ? `No ${kpiFilterLabel.toLowerCase()} right now.`
+                : 'Nothing scheduled for this day.'}
+            </div>
+          </div>
+        ) : (
+          <div className="pm-compact-list">
+            {displayedEvents.map((event) => {
+              const status = shownStatus(event);
+              const isDone = status === 'Completed';
+              const isLate = status === 'Overdue';
+
+              let borderLeftColor = '#2563eb';
+              if (isDone) borderLeftColor = '#16a34a';
+              else if (isLate) borderLeftColor = '#dc2626';
+
+              return (
+                <button
+                  key={event.id}
+                  type="button"
+                  className="pm-compact-row"
+                  style={{ borderLeftColor }}
+                  onClick={() => {
+                    if (isMobileViewport) setIsMobileDaySheetOpen(false);
+                    setSelectedTaskDetail(event);
+                  }}
+                >
+                  <div className="pm-compact-row-main">
+                    <div className="pm-compact-row-top">
+                      <span className="pm-compact-row-title">{event.title}</span>
+                      <span
+                        className="pm-compact-status-pill"
+                        style={{
+                          background: STATUS_TONES[status]?.background || '#dbeafe',
+                          borderColor: STATUS_TONES[status]?.border || '#93c5fd',
+                          color: STATUS_TONES[status]?.color || '#1e40af',
+                        }}
+                      >
+                        {isDone && <Check size={11} />}
+                        {isLate && <AlertTriangle size={11} />}
+                        <span>{status}</span>
+                      </span>
+                    </div>
+
+                    <div className="pm-compact-row-meta">
+                      {activeKpiFilter && event.date && (
+                        <>
+                          <span className="pm-compact-date-chip">{event.date}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      <span>{event.time || '08:00 AM - 12:00 PM'}</span>
+                      {event.location && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="pm-compact-location">{event.location}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="pm-compact-chevron" aria-hidden="true" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Schedule New Maintenance Button (Day view only, blocked on past dates) */}
+        {canSchedule && !activeKpiFilter && (
+          isSelectedDatePast ? (
+            <div
+              style={{
+                marginTop: '14px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'var(--bg-sunken)',
+                border: '1px solid #e2e8f0',
+                color: '#64748b',
+                fontSize: '12px',
+                fontWeight: '600',
+                textAlign: 'center'
+              }}
+            >
+              Past date — select today or an upcoming date to schedule.
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={openSchedule}
+              style={{ width: '100%', marginTop: '14px', justifyContent: 'center' }}
+            >
+              <Plus size={16} />
+              {eventsForDate.length === 0 ? 'Schedule for this day' : 'Add another schedule'}
+            </button>
+          )
+        )}
+      </>
+    );
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* ---- Executive Page Header (Consistent with Official Documents) ---- */}
       <PageHeader
         breadcrumbs={[
           'Operations',
-          isMaintenance ? 'My Preventive Maintenance' : 'Preventive Maintenance Calendar'
+          'Maintenance Schedule'
         ]}
-        title={isMaintenance ? 'My Preventive Maintenance' : 'Preventive Maintenance Calendar'}
+        title="Maintenance Schedule"
+        onBack={onBack}
+        backLabel={backLabel}
         description={
           isMaintenance
-            ? 'Tap a day to see your tasks. Mark done when finished; a photo is optional.'
+            ? 'Mark your assigned tasks done on their scheduled day. Overdue tasks require the PDAS Director.'
             : isReadOnly
-            ? 'Campus inspections, equipment checks and servicing'
-            : 'Schedule, assign, and oversee campus facilities maintenance activities.'
-        }
-        action={
-          canSchedule && !isMaintenance ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={openSchedule}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
-            >
-              <Plus size={16} /> Schedule Maintenance Activity
-            </button>
-          ) : null
+              ? 'Campus inspections, equipment checks and servicing'
+              : 'Schedule, assign, and oversee campus facilities maintenance activities.'
         }
       />
 
@@ -501,7 +841,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
         <div style={{ display: 'flex', gap: '8px' }}>
           <button
             type="button"
-            className={`btn btn-sm ${maintenanceFilter === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm ${maintenanceFilter === 'all' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={() => setMaintenanceFilter('all')}
             style={{ fontWeight: '600' }}
           >
@@ -509,7 +849,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${maintenanceFilter === 'my' ? 'btn-primary' : 'btn-secondary'}`}
+            className={`btn btn-sm ${maintenanceFilter === 'my' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={() => setMaintenanceFilter('my')}
             style={{ fontWeight: '600' }}
           >
@@ -523,29 +863,80 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
         <div className="preventive-alert-banner">
           <AlertTriangle size={18} style={{ flexShrink: 0 }} />
           <span>
-            You have {myOverdueCount} overdue task{myOverdueCount > 1 ? 's' : ''}. Please complete or ask admin to reschedule.
+            You have {myOverdueCount} overdue task{myOverdueCount > 1 ? 's' : ''}. Overdue tasks are locked for maintenance — contact the PDAS Director to mark them done or reschedule.
           </span>
         </div>
       )}
 
-      {/* ---- Summary KPI Badges (Exact match to Official Documents design) ---- */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #001f9c', borderRadius: '10px', padding: '14px 16px' }}>
-          <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Scheduled Tasks</div>
-          <div style={{ fontSize: '24px', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>{scheduledCount}</div>
-        </div>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #0284c7', borderRadius: '10px', padding: '14px 16px' }}>
-          <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Due Today</div>
-          <div style={{ fontSize: '24px', fontWeight: '800', color: dueTodayCount > 0 ? '#0284c7' : '#0f172a', marginTop: '2px' }}>{dueTodayCount}</div>
-        </div>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #f59e0b', borderRadius: '10px', padding: '14px 16px' }}>
-          <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Overdue</div>
-          <div style={{ fontSize: '24px', fontWeight: '800', color: overdueCount > 0 ? '#d97706' : '#0f172a', marginTop: '2px' }}>{overdueCount}</div>
-        </div>
-        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderLeft: '4px solid #059669', borderRadius: '10px', padding: '14px 16px' }}>
-          <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Completed</div>
-          <div style={{ fontSize: '24px', fontWeight: '800', color: completedCount > 0 ? '#059669' : '#0f172a', marginTop: '2px' }}>{completedCount}</div>
-        </div>
+      {/* ---- Summary KPI Badges (Clickable — filters the right panel to all matching tasks) ---- */}
+      <div className="role-kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+        {[
+          {
+            key: 'scheduled',
+            label: 'Scheduled Tasks',
+            count: scheduledCount,
+            accent: '#001f9c',
+            color: '#0f172a'
+          },
+          {
+            key: 'due_today',
+            label: 'Due Today',
+            count: dueTodayCount,
+            accent: '#0284c7',
+            color: dueTodayCount > 0 ? '#0284c7' : '#0f172a'
+          },
+          {
+            key: 'overdue',
+            label: 'Overdue',
+            count: overdueCount,
+            accent: '#dc2626',
+            color: overdueCount > 0 ? '#dc2626' : '#0f172a'
+          },
+          {
+            key: 'completed',
+            label: 'Completed',
+            count: completedCount,
+            accent: '#059669',
+            color: completedCount > 0 ? '#059669' : '#0f172a'
+          }
+        ].map((tile) => {
+          const isActive = activeKpiFilter === tile.key;
+          return (
+            <button
+              key={tile.label}
+              type="button"
+              onClick={() => {
+                setActiveKpiFilter((prev) => {
+                  const next = prev === tile.key ? null : tile.key;
+                  if (isMobileViewport) setIsMobileDaySheetOpen(Boolean(next));
+                  return next;
+                });
+              }}
+              aria-pressed={isActive}
+              style={{
+                background: 'var(--bg-card)',
+                border: isActive ? `2px solid ${tile.accent}` : '1px solid var(--border-subtle, #e2e8f0)',
+                borderLeft: `4px solid ${tile.accent}`,
+                borderRadius: '10px',
+                padding: '14px 16px',
+                textAlign: 'left',
+                cursor: 'pointer',
+                boxShadow: isActive ? '0 4px 12px rgba(15, 23, 42, 0.08)' : 'none',
+                transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <span style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {tile.label}
+                </span>
+                {isActive && (
+                  <span style={{ fontSize: '10px', fontWeight: '700', color: tile.accent }}>Filtered</span>
+                )}
+              </div>
+              <div style={{ fontSize: '24px', fontWeight: '800', color: tile.color, marginTop: '2px' }}>{tile.count}</div>
+            </button>
+          );
+        })}
       </div>
 
       {/* ---- Main 2-Column Calendar Layout ---- */}
@@ -560,8 +951,8 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
       >
         {/* ---- Left Column: Month Grid Card ---- */}
         <div className="content-card">
-          <div className="card-header" style={{ alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="card-header calendar-nav-header" style={{ alignItems: 'center' }}>
+            <div className="calendar-nav-controls" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -571,7 +962,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               >
                 <ChevronLeft size={16} />
               </button>
-              <h2 className="card-title" style={{ minWidth: '170px', textAlign: 'center', fontSize: '16px', fontWeight: '800' }}>
+              <h2 className="card-title calendar-month-title" style={{ minWidth: '170px', textAlign: 'center', fontSize: '16px', fontWeight: '800' }}>
                 {monthLabel}
               </h2>
               <button
@@ -585,7 +976,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div className="calendar-nav-meta" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <span style={{ fontSize: '12px', color: '#64748b', whiteSpace: 'nowrap', fontWeight: '600' }}>
                 {monthEventCount} scheduled this month
               </span>
@@ -599,34 +990,6 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               </button>
             </div>
           </div>
-
-          {legendCategories.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', padding: '0 16px 12px' }}>
-              {legendCategories.map((category) => {
-                const tone = toneFor(category);
-                return (
-                  <span
-                    key={category}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '3px 10px',
-                      borderRadius: '9999px',
-                      background: tone.background,
-                      border: `1px solid ${tone.border}`,
-                      color: tone.text,
-                      fontSize: '11.5px',
-                      fontWeight: '600'
-                    }}
-                  >
-                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: tone.border }} />
-                    {category}
-                  </span>
-                );
-              })}
-            </div>
-          )}
 
           <div style={{ padding: '16px' }}>
             <div
@@ -717,7 +1080,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                       {Number(date.slice(-2))}
                     </span>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
+                    <div className="preventive-day-chips" style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
                       {dayEvents.slice(0, 2).map((event) => {
                         const status = shownStatus(event);
                         const isDone = status === 'Completed';
@@ -745,7 +1108,24 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                         return (
                           <span
                             key={event.id}
+                            role="button"
+                            tabIndex={0}
                             title={`${event.title} — ${event.time} — ${status}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDate(date);
+                              setActiveKpiFilter(null);
+                              setSelectedTaskDetail(event);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setSelectedDate(date);
+                                setActiveKpiFilter(null);
+                                setSelectedTaskDetail(event);
+                              }
+                            }}
                             style={{
                               display: 'block',
                               overflow: 'hidden',
@@ -759,6 +1139,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                               fontSize: '10.5px',
                               fontWeight: '700',
                               opacity: isDone ? 0.75 : 1,
+                              cursor: 'pointer',
                               textDecoration: event.status === 'Cancelled' ? 'line-through' : 'none'
                             }}
                           >
@@ -772,6 +1153,31 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                         </span>
                       )}
                     </div>
+
+                    {dayEvents.length > 0 && (
+                      <div className="preventive-day-dots" aria-hidden="true">
+                        {dayEvents.slice(0, 3).map((event) => {
+                          const st = shownStatus(event);
+                          const dotColor = st === 'Completed'
+                            ? '#16a34a'
+                            : st === 'Overdue'
+                              ? '#dc2626'
+                              : st === 'Cancelled'
+                                ? '#94a3b8'
+                                : '#2563eb';
+                          return (
+                            <span
+                              key={`dot-${event.id}`}
+                              className="preventive-day-dot"
+                              style={{ background: dotColor }}
+                            />
+                          );
+                        })}
+                        {dayEvents.length > 3 && (
+                          <span className="preventive-day-dot-more">+{dayEvents.length - 3}</span>
+                        )}
+                      </div>
+                    )}
                   </button>
                 );
               })}
@@ -779,269 +1185,376 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
           </div>
         </div>
 
-        {/* ---- Right Column: Selected Day & Task Details ---- */}
-        <div className="content-card">
-          <div className="card-header" style={{ alignItems: 'center' }}>
+        {/* ---- Right Column: Selected Day or Filtered KPI Task List (Desktop inline; Mobile opens in overlay) ---- */}
+        <div className="content-card preventive-day-panel-desktop">
+          <div className="card-header" style={{ alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
             <div>
-              <h2 className="card-title" style={{ fontSize: '16px', fontWeight: '800' }}>{selectedLabel}</h2>
+              <h2 className="card-title" style={{ fontSize: '16px', fontWeight: '800' }}>
+                {activeKpiFilter ? kpiFilterLabel : selectedLabel}
+              </h2>
               <span style={{ fontSize: '12px', color: '#64748b', fontWeight: '600' }}>
-                {eventsForDate.length} scheduled
+                {dayPanelSubtitle}
               </span>
             </div>
-          </div>
-
-          <div style={{ padding: '16px' }}>
-            {eventsForDate.filter(e => !isMaintenance || maintenanceFilter === 'all' || isAssignedToMe(e)).length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '32px 12px' }}>
-                <CalendarIcon size={32} style={{ color: '#cbd5e1', marginBottom: '10px' }} />
-                <div style={{ color: '#64748b', fontSize: '13.5px', fontWeight: '600' }}>
-                  Nothing scheduled for this day.
-                </div>
-              </div>
-            ) : (
-              eventsForDate
-                .filter(e => !isMaintenance || maintenanceFilter === 'all' || isAssignedToMe(e))
-                .map((event) => {
-                const status = shownStatus(event);
-                const isDone = status === 'Completed';
-                const isLate = status === 'Overdue';
-
-                let borderLeftColor = '#3b82f6';
-                if (isDone) borderLeftColor = '#16a34a';
-                else if (isLate) borderLeftColor = '#dc2626';
-
-                return (
-                  <div
-                    key={event.id}
-                    className="preventive-task-card"
-                    style={{
-                      borderLeft: `4px solid ${borderLeftColor}`
-                    }}
-                  >
-                    {/* Title */}
-                    <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '15px', marginBottom: '8px' }}>
-                      {event.title}
-                    </div>
-
-                    {/* Badges Row */}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginBottom: '12px' }}>
-                      {/* Status badge */}
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          background: STATUS_TONES[status]?.background || '#dbeafe',
-                          border: `1px solid ${STATUS_TONES[status]?.border || '#93c5fd'}`,
-                          borderRadius: '6px',
-                          fontSize: '11px',
-                          fontWeight: '700',
-                          color: STATUS_TONES[status]?.color || '#1e40af'
-                        }}
-                      >
-                        {isDone && <Check size={12} />}
-                        {isLate && <AlertTriangle size={12} />}
-                        {status}
-                      </span>
-
-                      {/* Category Badge */}
-                      <CategoryPill category={event.category} />
-
-                      {/* Recurrence badge */}
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          background: 'var(--bg-sunken)',
-                          border: '1px solid #e2e8f0',
-                          borderRadius: '6px',
-                          fontSize: '11px',
-                          fontWeight: '600',
-                          color: '#475569'
-                        }}
-                      >
-                        <Repeat size={12} />
-                        {event.recurrence || 'Quarterly'}
-                      </span>
-                    </div>
-
-                    {/* Task Details List with Icons */}
-                    <div
-                      style={{
-                        display: 'grid',
-                        gap: '8px',
-                        color: '#475569',
-                        fontSize: '12.5px',
-                        marginBottom: '14px'
-                      }}
-                    >
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <Clock size={14} style={{ color: '#64748b', flexShrink: 0 }} />
-                        <span>{event.time || '08:00 AM - 12:00 PM'}</span>
-                      </span>
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <MapPin size={14} style={{ color: '#64748b', flexShrink: 0 }} />
-                        <span>{event.location}</span>
-                      </span>
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <User size={14} /> {event.inCharge}
-                      </span>
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <Bell size={14} style={{ color: '#64748b', flexShrink: 0 }} />
-                        <span>Reminder: {event.reminderLead || '1 day before'}</span>
-                      </span>
-                      {event.description && (
-                        <span style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', marginTop: '2px' }}>
-                          <FileText size={14} style={{ color: '#64748b', flexShrink: 0, marginTop: '2px' }} />
-                          <span style={{ fontStyle: 'normal', color: '#334155' }}>{event.description}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Completion Info Box (Shown when task is marked Completed) */}
-                    {isDone && (
-                      <div
-                        style={{
-                          background: '#f0fdf4',
-                          border: '1px solid #bbf7d0',
-                          borderRadius: '8px',
-                          padding: '10px 12px',
-                          marginBottom: '12px',
-                          fontSize: '12px',
-                          color: '#166534'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '700', marginBottom: '4px' }}>
-                          <Check size={14} color="#16a34a" />
-                          <span>
-                            Completed {event.completedAt ? `on ${new Date(event.completedAt).toLocaleDateString()}` : ''}
-                            {event.completedByName ? ` by ${event.completedByName}` : ''}
-                          </span>
-                        </div>
-                        {event.completionNotes && (
-                          <div style={{ color: '#334155', marginTop: '4px', fontStyle: 'italic' }}>
-                            &ldquo;{event.completionNotes}&rdquo;
-                          </div>
-                        )}
-                        {event.completionPhoto && (
-                          <div style={{ marginTop: '8px' }}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPhotoViewerUrl(event.completionPhoto);
-                                setPhotoViewerTitle(event.title);
-                              }}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                background: '#ffffff',
-                                border: '1px solid #86efac',
-                                borderRadius: '6px',
-                                padding: '4px 8px',
-                                fontSize: '11.5px',
-                                color: '#15803d',
-                                cursor: 'pointer',
-                                fontWeight: '600'
-                              }}
-                            >
-                              <Eye size={13} />
-                              View completion photo
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Action Buttons Row */}
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '10px' }}>
-                      {/* Mark Done button - ONLY for Maintenance personnel */}
-                      {!isDone && !isReadOnly && isMaintenance && (
-                        <button
-                          type="button"
-                          className="btn-done"
-                          onClick={() => handleOpenMarkDone(event)}
-                        >
-                          <Check size={15} />
-                          Mark done
-                        </button>
-                      )}
-
-                      {/* Reschedule button for Admin / Management */}
-                      {canSchedule && !isMaintenance && !isDone && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleOpenReschedule(event)}
-                          title="Reschedule task"
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Clock size={14} />
-                          Reschedule
-                        </button>
-                      )}
-
-                      {/* Remove button for Admin */}
-                      {canRemove && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setPendingRemove(event)}
-                          title="Remove schedule"
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                        >
-                          <Trash2 size={14} />
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-
-            {/* Schedule New Maintenance Button */}
-            {canSchedule && (
+            {activeKpiFilter && (
               <button
                 type="button"
-                className="btn btn-primary"
-                onClick={openSchedule}
-                style={{ width: '100%', marginTop: '14px', justifyContent: 'center' }}
+                className="btn btn-secondary btn-sm"
+                onClick={() => setActiveKpiFilter(null)}
               >
-                <Plus size={16} />
-                {eventsForDate.length === 0 ? 'Schedule for this day' : 'Add another schedule'}
+                Back to Day
               </button>
             )}
+          </div>
+
+          <div className="preventive-day-panel-scroll">
+            {renderDayPanelBody()}
           </div>
         </div>
       </div>
 
-      {/* ---- Modal: Mark as Done (Matches Image 2) ---- */}
+      {/* ---- Task Detail Overlay Modal (Desktop & Mobile) ---- */}
+      {selectedTaskDetail && (() => {
+        const event = selectedTaskDetail;
+        const status = shownStatus(event);
+        const isDone = status === 'Completed';
+        const isLate = status === 'Overdue';
+        const isCancelled = status === 'Cancelled';
+        const isDueToday = event.date === todayISO;
+        const isFuture = event.date > todayISO;
+        const assignedToMe = isAssignedToMe(event);
+
+        return (
+          <Modal
+            isOpen
+            onClose={() => setSelectedTaskDetail(null)}
+            title={event.title}
+            subtitle={event.date ? `Scheduled for ${event.date}` : undefined}
+            maxWidth="520px"
+          >
+            {/* Badges Row */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginBottom: '14px' }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 9px',
+                  background: STATUS_TONES[status]?.background || '#dbeafe',
+                  border: `1px solid ${STATUS_TONES[status]?.border || '#93c5fd'}`,
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: '700',
+                  color: STATUS_TONES[status]?.color || '#1e40af'
+                }}
+              >
+                {isDone && <Check size={12} />}
+                {isLate && <AlertTriangle size={12} />}
+                {status}
+              </span>
+              <CategoryPill category={event.category} />
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 9px',
+                  background: 'var(--bg-sunken)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: '600',
+                  color: '#475569'
+                }}
+              >
+                <Repeat size={12} />
+                {event.recurrence || 'Quarterly'}
+              </span>
+            </div>
+
+            {/* Structured Details */}
+            <div className="pm-detail-grid">
+              <div className="pm-detail-item">
+                <Clock size={14} className="pm-detail-icon" />
+                <div>
+                  <div className="pm-detail-label">Time Window</div>
+                  <div className="pm-detail-value">{event.time || '08:00 AM - 12:00 PM'}</div>
+                </div>
+              </div>
+              <div className="pm-detail-item">
+                <MapPin size={14} className="pm-detail-icon" />
+                <div>
+                  <div className="pm-detail-label">Location</div>
+                  <div className="pm-detail-value">{event.location || 'Not specified'}</div>
+                </div>
+              </div>
+              <div className="pm-detail-item">
+                <div>
+                  <div className="pm-detail-label">Assigned Personnel</div>
+                  <div className="pm-detail-value" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <User size={14} /> {event.inCharge}
+                  </div>
+                </div>
+              </div>
+              <div className="pm-detail-item">
+                <Bell size={14} className="pm-detail-icon" />
+                <div>
+                  <div className="pm-detail-label">Reminder</div>
+                  <div className="pm-detail-value">{event.reminderLead || '1 day before'}</div>
+                </div>
+              </div>
+            </div>
+
+            {event.description && (
+              <div className="pm-detail-notes">
+                <div className="pm-detail-label" style={{ display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
+                  <FileText size={13} /> Scope &amp; Notes
+                </div>
+                <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.5 }}>
+                  {event.description}
+                </div>
+              </div>
+            )}
+
+            {/* Completion Info */}
+            {isDone && (
+              <div
+                style={{
+                  background: '#f0fdf4',
+                  border: '1px solid #bbf7d0',
+                  borderRadius: '8px',
+                  padding: '10px 12px',
+                  marginTop: '12px',
+                  fontSize: '12.5px',
+                  color: '#166534'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '700', marginBottom: '4px' }}>
+                  <Check size={14} color="#16a34a" />
+                  <span>
+                    Completed {event.completedAt ? `on ${new Date(event.completedAt).toLocaleDateString()}` : ''}
+                    {event.completedByName ? ` by ${event.completedByName}` : ''}
+                  </span>
+                </div>
+                {event.completionNotes && (
+                  <div style={{ color: '#334155', marginTop: '4px', fontStyle: 'italic' }}>
+                    &ldquo;{event.completionNotes}&rdquo;
+                  </div>
+                )}
+                {event.completionPhoto && (
+                  <div style={{ marginTop: '8px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setSelectedTaskDetail(null);
+                        setPhotoViewerUrl(event.completionPhoto);
+                        setPhotoViewerTitle(event.title);
+                      }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Eye size={13} />
+                      View completion photo
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Maintenance status notices */}
+            {!isDone && !isCancelled && !isReadOnly && isMaintenance && isLate && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '9px 12px',
+                  marginTop: '12px',
+                  borderRadius: '8px',
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  fontSize: '12.5px',
+                  fontWeight: '600'
+                }}
+              >
+                <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                <span>Overdue — contact the PDAS Director to mark done or reschedule.</span>
+              </div>
+            )}
+
+            {!isDone && !isCancelled && !isReadOnly && isMaintenance && isFuture && (
+              <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '12px', fontWeight: '600' }}>
+                Scheduled for {event.date} — Mark done unlocks on the scheduled day.
+              </div>
+            )}
+
+            {!isDone && !isCancelled && !isReadOnly && isMaintenance && isDueToday && !assignedToMe && (
+              <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '12px', fontWeight: '600' }}>
+                Assigned to {event.inCharge || 'another technician'}.
+              </div>
+            )}
+
+            {/* Action Footer */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '18px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle)' }}>
+              <div>
+                {activeKpiFilter && event.date && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSelectedTaskDetail(null);
+                      jumpToDate(event.date);
+                    }}
+                  >
+                    View on Calendar
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                {!isDone && !isCancelled && !isReadOnly && isMaintenance && isDueToday && assignedToMe && (
+                  <button
+                    type="button"
+                    className="btn-done"
+                    onClick={() => {
+                      setSelectedTaskDetail(null);
+                      handleOpenMarkDone(event);
+                    }}
+                  >
+                    <Check size={15} />
+                    Mark done
+                  </button>
+                )}
+
+                {!isDone && !isCancelled && isLate && canMarkOverdueDone && (
+                  <button
+                    type="button"
+                    className="btn-done"
+                    onClick={() => {
+                      setSelectedTaskDetail(null);
+                      handleOpenMarkDone(event);
+                    }}
+                  >
+                    <Check size={15} />
+                    Mark Done (Overdue)
+                  </button>
+                )}
+
+                {canSchedule && !isDone && !isCancelled && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSelectedTaskDetail(null);
+                      handleOpenReschedule(event);
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <Clock size={14} />
+                    Reschedule
+                  </button>
+                )}
+
+                {canRemove && (
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    onClick={() => {
+                      setSelectedTaskDetail(null);
+                      setPendingRemove(event);
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <Trash2 size={14} />
+                    Remove
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSelectedTaskDetail(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </Modal>
+        );
+      })()}
+
+      {/* ---- Mobile-Only Overlay Sheet for Selected Date / KPI Filter ---- */}
+      {isMobileViewport && isMobileDaySheetOpen && (
+        <Modal
+          isOpen
+          onClose={() => {
+            setIsMobileDaySheetOpen(false);
+            setActiveKpiFilter(null);
+          }}
+          title={activeKpiFilter ? kpiFilterLabel : selectedLabel}
+          subtitle={dayPanelSubtitle}
+          maxWidth="520px"
+        >
+          {activeKpiFilter && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setActiveKpiFilter(null)}
+              >
+                Back to Day
+              </button>
+            </div>
+          )}
+          {renderDayPanelBody()}
+        </Modal>
+      )}
+
+      {/* ---- Modal: Mark as Done / Overdue Override ---- */}
       {markDoneTarget && (
         <Modal
           isOpen
           onClose={() => setMarkDoneTarget(null)}
-          title="Mark as done"
+          title={isMarkDoneOverdueOverride ? 'Mark Overdue Task as Done' : 'Mark as done'}
           maxWidth="480px"
         >
-          <div style={{ marginBottom: '14px', fontSize: '13px', color: '#475569' }}>
+          <div style={{ marginBottom: '12px', fontSize: '13px', color: '#475569' }}>
             Completing: <strong style={{ color: '#0f172a' }}>{markDoneTarget.title}</strong>
           </div>
 
+          {isMarkDoneOverdueOverride && (
+            <div
+              style={{
+                marginBottom: '14px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: '#fffbeb',
+                border: '1px solid #fde68a',
+                color: '#92400e',
+                fontSize: '12px',
+                lineHeight: 1.45
+              }}
+            >
+              <strong>PDAS Director Override:</strong> This task was scheduled for <strong>{markDoneTarget.date}</strong> and is overdue. Please provide remarks explaining why it is being marked done late (recorded in the activity log).
+            </div>
+          )}
+
           <div className="form-group" style={{ marginBottom: '16px' }}>
             <label className="form-label" htmlFor="done-remarks">
-              Remarks (optional)
+              {isMarkDoneOverdueOverride ? 'Reason / Remarks for Late Completion *' : 'Remarks (optional)'}
             </label>
             <textarea
               id="done-remarks"
               className="form-input"
               rows={3}
-              placeholder="What was done? Any issues found?"
+              placeholder={
+                isMarkDoneOverdueOverride
+                  ? 'e.g. Completed on schedule by maintenance team; technician forgot to mark done in system.'
+                  : 'What was done? Any issues found?'
+              }
               value={markDoneRemarks}
               onChange={(e) => setMarkDoneRemarks(e.target.value)}
+              required={isMarkDoneOverdueOverride}
               style={{ resize: 'vertical' }}
             />
           </div>
@@ -1108,10 +1621,11 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               type="button"
               className="btn-done"
               onClick={handleConfirmDone}
-              disabled={isMarkingDone}
+              disabled={isMarkingDone || (isMarkDoneOverdueOverride && !markDoneRemarks.trim())}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              <Check size={16} />
-              {isMarkingDone ? 'Saving...' : 'Confirm done'}
+              {isMarkingDone ? <Spinner size={15} /> : <Check size={16} />}
+              <span>{isMarkingDone ? 'Saving…' : 'Confirm done'}</span>
             </button>
           </div>
         </Modal>
@@ -1136,7 +1650,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                 className="form-input"
                 placeholder="e.g. Electrical panel inspection"
                 value={form.title ?? ''}
-                onChange={(e) => setField({ title: e.target.value })}
+                onChange={(e) => setField({ title: capitalizeFirstLetter(e.target.value) })}
                 required
               />
             </div>
@@ -1185,7 +1699,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                 className="form-input"
                 placeholder="e.g. Student Center, CEA Building"
                 value={form.location ?? ''}
-                onChange={(e) => setField({ location: e.target.value })}
+                onChange={(e) => setField({ location: capitalizeWords(e.target.value) })}
                 required
               />
             </div>
@@ -1225,30 +1739,28 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                     </option>
                   ))}
                 </select>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted, #64748b)', marginTop: '4px' }}>
+                  Follow-up reminders are automatically sent in-app and via email if uncompleted on or past the due date.
+                </div>
               </div>
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="pm-incharge">
-                Lead Technician in Charge
+              <label className="form-label">
+                Maintenance Personnel
               </label>
-              <input
+              <TechnicianDropdownPicker
                 id="pm-incharge"
-                type="text"
-                className="form-input"
-                list="pm-incharge-list"
-                placeholder="Name of the technician"
                 value={form.inCharge ?? ''}
-                onChange={(e) => setField({ inCharge: e.target.value })}
+                options={technicians.map((t) => {
+                  const opt = formatTechnicianOption(t, selectedDate, form.time);
+                  return { ...opt, value: opt.name };
+                })}
+                onChange={(val) => setField({ inCharge: val })}
+                scheduleSummary={`${selectedDate}${form.time ? ` · ${form.time}` : ''}`}
+                allowClear
+                emptyMessage="No maintenance accounts exist yet. Add one under User Management to assign personnel."
               />
-              <datalist id="pm-incharge-list">
-                {technicians.map((t) => (
-                  <option key={t.id} value={t.name || `${t.first_name || ''} ${t.last_name || ''}`.trim()} />
-                ))}
-                <option value="Mark Villanueva" />
-                <option value="carl melo" />
-                <option value="PDAS Maintenance Team" />
-              </datalist>
             </div>
 
             <div className="form-group">
@@ -1261,7 +1773,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
                 rows={2}
                 placeholder="e.g. Check breakers and thermographic scan."
                 value={form.description ?? ''}
-                onChange={(e) => setField({ description: e.target.value })}
+                onChange={(e) => setField({ description: capitalizeFirstLetter(e.target.value) })}
               />
             </div>
 
@@ -1327,6 +1839,7 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
               <input
                 id="reschedule-date"
                 type={'date'}
+                min={todayISO}
                 className="form-input"
                 value={rescheduleDate}
                 onChange={(e) => setRescheduleDate(e.target.value)}
@@ -1349,25 +1862,21 @@ export const PreventiveCalendar = ({ isReadOnly = false }) => {
             </div>
 
             <div className="form-group" style={{ marginBottom: '18px' }}>
-              <label className="form-label" htmlFor="reschedule-tech">
-                Assigned Maintenance Personnel
+              <label className="form-label">
+                Maintenance Personnel
               </label>
-              <select
+              <TechnicianDropdownPicker
                 id="reschedule-tech"
-                className="form-select"
                 value={rescheduleInCharge}
-                onChange={(e) => setRescheduleInCharge(e.target.value)}
-              >
-                <option value="">Select Personnel (or General Maintenance)</option>
-                {technicians.map((t) => {
-                  const name = String(t.name || `${t.first_name || ''} ${t.last_name || ''}`).trim();
-                  return (
-                    <option key={t.id} value={name}>
-                      {name} ({t.specialization || 'Maintenance'})
-                    </option>
-                  );
+                options={technicians.map((t) => {
+                  const opt = formatTechnicianOption(t, rescheduleDate, rescheduleTime, rescheduleTarget?.id);
+                  return { ...opt, value: opt.name };
                 })}
-              </select>
+                onChange={(val) => setRescheduleInCharge(val)}
+                disabled={isRescheduling}
+                scheduleSummary={`${rescheduleDate}${rescheduleTime ? ` · ${rescheduleTime}` : ''}`}
+                emptyMessage="No maintenance accounts exist yet."
+              />
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>

@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:https": "vite --mode https",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node scripts/queue-smoke.mjs && node scripts/faculty-smoke.mjs && node scripts/faculty-dashboard-smoke.mjs && node scripts/calendar-smoke.mjs && node scripts/request-intake-smoke.mjs && node scripts/persistence-smoke.mjs && node scripts/charts-smoke.mjs"
+    "test": "node scripts/queue-smoke.mjs && node scripts/faculty-smoke.mjs && node scripts/faculty-dashboard-smoke.mjs && node scripts/calendar-smoke.mjs && node scripts/request-intake-smoke.mjs && node scripts/persistence-smoke.mjs && node scripts/charts-smoke.mjs && node scripts/error-handling-smoke.mjs"
   },
   "dependencies": {
+    "html2canvas": "^1.4.1",
     "html5-qrcode": "^2.3.8",
+    "jspdf": "^4.2.1",
     "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "lucide-react": "^1.39.0",

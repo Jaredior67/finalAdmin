@@ -13,25 +13,27 @@
      <RequestIntakePanel intake={intake} requesterName={...} showLauncher />
      <RequestIntake intake={intake} />            // modals — mount once
    ========================================================================== */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import {
   FileText,
   AlertTriangle,
   Printer,
   Clock,
   CheckCircle2,
-  Plus,
-  MapPin
+  Plus
 } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { Modal } from './Modal';
 import { JobRequestFormOverlay } from './JobRequestFormOverlay';
 import { JobRequestPrintSheet } from './JobRequestPrintSheet';
 import { PrintPortal } from './PrintPortal';
-import { printDocument } from '../../utils/print';
-import { QrCodeScannerModal } from './QrCodeScannerModal';
+import { PrintActionControls } from './PrintActionControls';
 import { buildBuildingIndex, joinLocation } from './JobRequestLocationStep';
 import { buildRequisitionPayload, requesterDisplayName } from '../../utils/jobRequestIntake';
+
+const QrCodeScannerModal = lazy(() =>
+  import('./QrCodeScannerModal').then((m) => ({ default: m.QrCodeScannerModal }))
+);
 
 /* The ticket lifecycle, shown as a neutral reference under the launcher. */
 export const REQUEST_LIFECYCLE = [
@@ -100,7 +102,10 @@ export function useRequestIntake({
       floor: scanData.floor || '',
       room: scanData.room || '',
       location: scanData.location || joinLocation(scanData.building, scanData.floor, scanData.room),
-      qrCodeRef: scanData.qrCodeRef || ''
+      qrCodeRef: scanData.qrCodeRef || '',
+      locationId: /^\d+$/.test(String(scanData.locationId ?? scanData.id ?? ''))
+        ? Number(scanData.locationId ?? scanData.id)
+        : null,
     };
     setEntryLocation(resolvedEntry);
     setIsStandardOpen(true);
@@ -115,17 +120,9 @@ export function useRequestIntake({
     setIsStandardOpen(true);
   };
 
-  // Direct unified intake: clicking New Request opens the Standard Form directly
-  // with zero chooser split between Standard and Urgent.
+  // Direct unified intake: clicking New Request opens the Standard Form directly.
   const openChooser = () => {
     setIsChooserOpen(false);
-    openStandard({ autoScan: false });
-  };
-
-  const openUrgent = () => {
-    setIsChooserOpen(false);
-    setRequestType('Standard Request');
-    setUrgency('High');
     openStandard({ autoScan: false });
   };
 
@@ -156,7 +153,10 @@ export function useRequestIntake({
       floor: loc.floor || '',
       room: loc.room || '',
       location: joinLocation(loc.building, loc.floor, loc.room),
-      qrCodeRef: loc.qrCodeRef || ''
+      qrCodeRef: loc.qrCodeRef || '',
+      locationId: /^\d+$/.test(String(loc.locationId ?? loc.id ?? ''))
+        ? Number(loc.locationId ?? loc.id)
+        : null,
     });
     setRequestType('Standard Request');
     setUrgency('');
@@ -174,66 +174,71 @@ export function useRequestIntake({
 
   const file = async (payload, { print = false } = {}) => {
     const created = await addRequisition(payload);
+    if (!created) return null;
     closeAll();
     resetIntake();
-    setFiled(created || null);
+    setFiled(created);
     if (print) setIsPrintOpen(true);
     if (onFiled) onFiled(created, { print });
     return created;
   };
 
-  const draft = () => ({
+  const requesterId = requester?.id ?? null;
+  const requesterNameValue = requesterDisplayName(requester);
+  const resolvedDepartment = requester?.role === 'staff'
+    ? (requester?.office || requester?.department || office || '')
+    : (requester?.department || requester?.office || office || '');
+  const resolvedOffice = requester?.role === 'staff'
+    ? (requester?.office || requester?.department || office || '')
+    : (requester?.office || requester?.department || office || '');
+  const requesterPhone = requester?.phone || '';
+  const requesterSupName = requester?.assignedSupervisor || requester?.supervisorName || requester?.immediateSupervisor || '';
+
+  const buildingIndex = useMemo(
+    () => buildBuildingIndex(campusLocations || []),
+    [campusLocations]
+  );
+
+  const initialDraft = useMemo(() => ({
     date: todayISO(),
-    requestedBy: requesterDisplayName(requester),
-    department: requester?.department || office || '',
+    requestedBy: requesterNameValue,
+    department: resolvedDepartment,
+    office: resolvedOffice,
     building: entryLocation?.building || '',
     floor: entryLocation?.floor || '',
     room: entryLocation?.room || '',
     location: entryLocation?.location || joinLocation(entryLocation?.building, entryLocation?.floor, entryLocation?.room),
     qrCodeRef: entryLocation?.qrCodeRef || '',
-    immediateSupervisor: requester?.assignedSupervisor || requester?.supervisorName || requester?.immediateSupervisor || '',
-    contactNumber: requester?.phone || '',
+    locationId: entryLocation?.locationId ?? null,
+    immediateSupervisor: requesterSupName,
+    contactNumber: requesterPhone,
     title: '',
     category: '',
     urgency: urgency || 'Low',
     description: '',
     controlNo: null
-  });
+  }), [requesterId, requesterNameValue, resolvedDepartment, resolvedOffice, requesterPhone, requesterSupName, entryLocation, urgency]);
 
-  const submitStandard = (edited, printAfter = false) => {
+  const draft = useCallback(() => initialDraft, [initialDraft]);
+
+  const submitStandard = async (edited, printAfter = false) => {
     const payload = buildRequisitionPayload({
       form: edited,
       requestType: 'Standard Request',
       urgency: edited.urgency || urgency,
       requester,
-      office,
+      office: resolvedOffice,
       isDraft: Boolean(edited.isDraft)
     });
     if (payload.isDraft) {
+      const saved = await addRequisition({ ...payload, isDraft: true });
+      if (!saved) return null;
       closeAll();
       resetIntake();
       if (onFiled) onFiled(null, { draft: true });
-      return;
+      return saved;
     }
-    file(payload, { print: printAfter });
-  };
-
-  const submitUrgent = (edited, printAfter = false) => {
-    const payload = buildRequisitionPayload({
-      form: edited,
-      requestType: 'Urgent Request',
-      urgency: edited.urgency || urgency || 'High',
-      requester,
-      office,
-      isDraft: Boolean(edited.isDraft)
-    });
-    if (payload.isDraft) {
-      closeAll();
-      resetIntake();
-      if (onFiled) onFiled(null, { draft: true });
-      return;
-    }
-    file(payload, { print: printAfter });
+    return file(payload, { print: printAfter });
   };
 
   return {
@@ -241,7 +246,6 @@ export function useRequestIntake({
     urgency,
     setUrgency,
     isStandardOpen,
-    isUrgentOpen: false,
     isChooserOpen,
     isPrintOpen,
     isScanQrOpen,
@@ -253,18 +257,17 @@ export function useRequestIntake({
     closeScanQr,
     handleScanSuccess,
     filed,
-    buildingIndex: buildBuildingIndex(campusLocations || []),
-    requesterName: requesterDisplayName(requester),
-    requesterDepartment: requester?.department || office || '',
+    buildingIndex,
+    requesterName: requesterNameValue,
+    requesterDepartment: resolvedDepartment,
+    initialDraft,
     openChooser,
     openStandard,
-    openUrgent,
     openPrint: () => setIsPrintOpen(true),
     closeAll,
     clearFiled: () => setFiled(null),
     draft,
     submitStandard,
-    submitUrgent,
     onTrack
   };
 }
@@ -307,78 +310,60 @@ export const RequestFiledConfirmation = ({ intake, onTrack }) => {
   const isPriority = /high|urgent|emergency|critical/i.test(String(rec.urgency || rec.urgency_level || ''));
 
   return (
-    <div className="animate-scale-in" style={{ textAlign: 'center', padding: '36px 16px' }}>
-      <div style={{
-        width: '68px', height: '68px', borderRadius: '50%',
-        background: '#ecfdf5', color: '#059669',
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        marginBottom: '16px', border: '2px solid #a7f3d0',
-        boxShadow: '0 0 0 8px rgba(16, 185, 129, 0.08)'
-      }}>
-        <CheckCircle2 size={40} />
+    <div style={{ maxWidth: '580px', margin: '12px auto', padding: '20px', background: 'var(--bg-card, #ffffff)', border: '1px solid var(--border-subtle, #e2e8f0)', borderRadius: '10px', textAlign: 'left' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', paddingBottom: '14px', borderBottom: '1px solid var(--border-subtle, #e2e8f0)', marginBottom: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+          <div style={{
+            width: '32px', height: '32px', borderRadius: '8px',
+            background: '#ecfdf5', color: '#059669',
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            border: '1px solid #a7f3d0', flexShrink: 0, marginTop: '2px'
+          }}>
+            <CheckCircle2 size={18} />
+          </div>
+          <div>
+            <h2 style={{ fontSize: '16.5px', fontWeight: '700', color: '#0f172a', margin: 0 }}>
+              Job Request Submitted
+            </h2>
+            <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '2px' }}>
+              Tracking No: <strong style={{ color: '#001f9c', fontFamily: 'monospace' }}>{rec.controlNo || rec.id}</strong>
+            </div>
+          </div>
+        </div>
+
+        {isPriority && (
+          <span style={{
+            display: 'inline-flex', alignItems: 'center', gap: '5px',
+            background: '#fff1f2', border: '1px solid #fecdd3', color: '#991b1b',
+            padding: '3px 10px', borderRadius: '6px', fontSize: '12px', fontWeight: '600'
+          }}>
+            <AlertTriangle size={13} color="#dc2626" />
+            High Priority
+          </span>
+        )}
       </div>
 
-      <h2 style={{ fontSize: '22px', fontWeight: '800', color: '#0f172a', marginBottom: '8px' }}>
-        Job Request Filed Successfully
-      </h2>
-
-      <div style={{
-        display: 'inline-block', background: '#eff6ff', border: '1px solid #bfdbfe',
-        color: '#001f9c', fontWeight: '800', padding: '6px 14px', borderRadius: '8px',
-        fontSize: '14px', marginBottom: '12px', maxWidth: '100%', overflowWrap: 'anywhere'
-      }}>
-        Tracking Reference: {rec.controlNo || rec.id}
+      <div style={{ marginBottom: '18px', fontSize: '13px', color: '#475569', lineHeight: 1.55 }}>
+        Sent to your Immediate Supervisor for review, then PDAS and the Campus Administrator. Track updates in My Requests.
       </div>
 
-      {isPriority && (
-        <div style={{
-          display: 'inline-flex', alignItems: 'center', gap: '6px',
-          background: '#fff1f2', border: '1px solid #fecdd3', color: '#991b1b',
-          padding: '5px 14px', borderRadius: '9999px', fontSize: '12.5px', fontWeight: '700',
-          marginBottom: '16px'
-        }}>
-          <AlertTriangle size={15} color="#dc2626" />
-          High / Urgent Priority — Tagged for expedited triage &amp; dispatch
-        </div>
-      )}
-
-      <div style={{
-        background: '#eff6ff',
-        border: '1px solid #bfdbfe',
-        borderRadius: '12px', padding: '16px 20px', maxWidth: '580px',
-        margin: '0 auto 24px auto', textAlign: 'left', fontSize: '13px', color: '#1e293b'
-      }}>
-        <div style={{ fontWeight: '800', color: '#1e40af', marginBottom: '8px', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <FileText size={16} color="#001f9c" />
-          Official Review &amp; Dispatch Process
-        </div>
-        <ol style={{ margin: 0, paddingLeft: '1.2em', color: '#334155', lineHeight: 1.65 }}>
-          <li>Your Immediate Supervisor receives an in-app notification to review and electronically endorse your request.</li>
-          <li>The PDAS Director reviews the scope and materials, then forwards it for final campus approval.</li>
-          <li>Once approved, a work order is dispatched to maintenance. You will receive in-app notifications upon completion.</li>
-        </ol>
-        <div style={{ color: '#047857', fontWeight: '700', marginTop: '10px', fontSize: '12.5px' }}>
-          All approvals are handled electronically in FixIT. You can view or print the pre-filled official QF-PDAS-DC-01 form anytime.
-        </div>
-      </div>
-
-      <div className="jr-filed-actions" style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
-        <button type="button" className="btn btn-primary" onClick={intake.openPrint}>
-          <Printer size={16} />
-          Print the official form
+      <div className="jr-filed-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap', paddingTop: '12px', borderTop: '1px solid var(--border-subtle, #e2e8f0)' }}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={intake.clearFiled}>
+          New Request
         </button>
         {onTrack && (
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => { intake.clearFiled(); onTrack(); }}
           >
-            <Clock size={16} />
-            View my requests
+            <Clock size={14} />
+            View My Requests
           </button>
         )}
-        <button type="button" className="btn btn-secondary" onClick={intake.clearFiled}>
-          File another request
+        <button type="button" className="btn btn-primary btn-sm" onClick={intake.openPrint}>
+          <Printer size={14} />
+          Print Form
         </button>
       </div>
     </div>
@@ -427,8 +412,8 @@ export const RequestIntakePanel = ({
             </div>
             <div style={{ fontSize: '13px', color: '#475569', marginTop: '2px' }}>
               {intake.entryLocation
-                ? `Location pre-set to: ${intake.entryLocation.building} — ${intake.entryLocation.room}`
-                : 'Click to open and file a comprehensive facility maintenance or repair request.'}
+                ? `Location selected: ${intake.entryLocation.building} — ${intake.entryLocation.room}`
+                : 'Submit a facility repair or maintenance request for a campus room or area.'}
             </div>
           </div>
         </div>
@@ -442,24 +427,10 @@ export const RequestIntakePanel = ({
       </div>
 
       <div style={{ background: 'var(--bg-sunken)', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px 20px' }}>
-        <div style={{ fontSize: '13px', color: '#475569', marginBottom: '10px' }}>
+        <div style={{ fontSize: '13px', color: '#475569' }}>
           Filing as <strong style={{ color: '#0f172a' }}>{requesterName || 'Requester'}</strong>
           {department ? ` · ${department}` : ''}
-        </div>
-        <div aria-label="Request lifecycle" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '11.5px', color: '#94a3b8', marginRight: '2px' }}>After submission:</span>
-          {REQUEST_LIFECYCLE.map((s, i, arr) => (
-            <span key={s} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{
-                fontSize: '11px', fontWeight: '500', color: '#64748b',
-                background: '#ffffff', border: '1px solid #e2e8f0',
-                borderRadius: '9999px', padding: '3px 10px', whiteSpace: 'nowrap'
-              }}>
-                {i + 1}. {s}
-              </span>
-              {i < arr.length - 1 && <span aria-hidden="true" style={{ color: '#cbd5e1', fontSize: '10px' }}>→</span>}
-            </span>
-          ))}
+          <span style={{ color: '#64748b' }}> — Requests go through your supervisor, PDAS, and the Campus Administrator before work begins.</span>
         </div>
       </div>
     </>
@@ -471,63 +442,27 @@ export const RequestIntakePanel = ({
    --------------------------------------------------------------------------- */
 export const RequestIntake = ({ intake, allowActionTaken = false }) => (
   <>
-    {intake.isChooserOpen && (
-      <Modal
-        isOpen={intake.isChooserOpen}
-        onClose={intake.closeAll}
-        title="New Request"
-        maxWidth="560px"
-      >
-        <div style={{ display: 'grid', gap: '12px' }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={intake.openStandard}
-            style={{ display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', padding: '16px 18px' }}
-          >
-            <FileText size={20} style={{ color: '#001f9c', flexShrink: 0 }} />
-            <span style={{ display: 'block' }}>
-              <strong style={{ display: 'block', color: '#0f172a', fontSize: '14px' }}>Standard Request</strong>
-              <span style={{ fontSize: '12.5px', color: '#64748b' }}>File the full QF-PDAS-DC-01 job request form.</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={intake.openUrgent}
-            style={{ display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', padding: '16px 18px' }}
-          >
-            <AlertTriangle size={20} style={{ color: '#b91c1c', flexShrink: 0 }} />
-            <span style={{ display: 'block' }}>
-              <strong style={{ display: 'block', color: '#0f172a', fontSize: '14px' }}>Report Urgent Issue</strong>
-              <span style={{ fontSize: '12.5px', color: '#64748b' }}>Flag an urgent issue for immediate attention.</span>
-            </span>
-          </button>
-        </div>
-      </Modal>
-    )}
-
     <JobRequestFormOverlay
       isOpen={intake.isStandardOpen}
       onClose={intake.closeAll}
-      initialReq={intake.draft()}
+      initialReq={intake.initialDraft}
       allowActionTaken={allowActionTaken}
       allowFinalAction={false}
       autoOpenScanner={intake.autoOpenScanner}
       title="Job Request Form (QF-PDAS-DC-01)"
-      onSave={(edited) => (
-        intake.requestType === 'Urgent Request' ? intake.submitUrgent : intake.submitStandard
-      )(edited, false)}
-      onSaveAndPrint={(edited) => (
-        intake.requestType === 'Urgent Request' ? intake.submitUrgent : intake.submitStandard
-      )(edited, true)}
+      onSave={(edited) => intake.submitStandard(edited, false)}
+      onSaveAndPrint={(edited) => intake.submitStandard(edited, true)}
     />
 
-    <QrCodeScannerModal
-      isOpen={intake.isScanQrOpen}
-      onClose={intake.closeScanQr}
-      onScanSuccess={intake.handleScanSuccess}
-    />
+    {intake.isScanQrOpen && (
+      <Suspense fallback={null}>
+        <QrCodeScannerModal
+          isOpen={intake.isScanQrOpen}
+          onClose={intake.closeScanQr}
+          onScanSuccess={intake.handleScanSuccess}
+        />
+      </Suspense>
+    )}
 
     <Modal
       isOpen={intake.isPrintOpen}
@@ -544,9 +479,10 @@ export const RequestIntake = ({ intake, allowActionTaken = false }) => (
             <button type="button" className="btn btn-secondary btn-sm" onClick={intake.closeAll}>
               Close
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => printDocument()}>
-              <Printer size={15} /> Print / Save PDF
-            </button>
+            <PrintActionControls
+              title={`QF-PDAS-DC-01 — ${intake.filed?.controlNo || intake.filed?.id || 'Job Request'}`}
+              filename={`QF-PDAS-DC-01_${intake.filed?.controlNo || intake.filed?.id || 'JobRequest'}.pdf`}
+            />
           </div>
         </div>
       }

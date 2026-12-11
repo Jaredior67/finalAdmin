@@ -1,11 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { buildQrSvgModel } from '../../utils/qrCodeGenerator';
 
 /**
  * Synchronous, real ISO/IEC 18004 QR code rendered as crisp vector SVG.
- * Returns null when no value is provided rather than rendering a decorative icon.
+ * Memoized so parent state updates do not re-render unchanged QR matrices.
  */
-export const RealQrCode = ({
+export const RealQrCode = memo(({
   value,
   size = 128,
   level = 'M',
@@ -39,4 +39,4 @@ export const RealQrCode = ({
       <path d={model.pathData} fill={fgColor} />
     </svg>
   );
-};
+});

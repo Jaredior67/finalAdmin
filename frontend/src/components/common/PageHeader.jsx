@@ -1,7 +1,7 @@
 import React from 'react';
 import { ChevronRight, ArrowLeft } from 'lucide-react';
 
-export const PageHeader = ({ breadcrumbs = [], title, description, action, onBack, showBackButton, style, titleStyle }) => {
+export const PageHeader = ({ breadcrumbs = [], title, description, action, onBack, showBackButton, backLabel = 'Back', style, titleStyle }) => {
   const handleBack = () => {
     if (typeof onBack === 'function') {
       onBack();
@@ -11,12 +11,19 @@ export const PageHeader = ({ breadcrumbs = [], title, description, action, onBac
   };
 
   const shouldShowBack = Boolean(onBack || showBackButton);
+  const lastCrumb = breadcrumbs && breadcrumbs.length > 0
+    ? String(breadcrumbs[breadcrumbs.length - 1] || '').trim().toLowerCase()
+    : '';
+  const normalizedTitle = String(title || '').trim().toLowerCase();
+  const isDuplicateOfBreadcrumb = Boolean(lastCrumb && normalizedTitle && lastCrumb === normalizedTitle);
+  const showTitle = Boolean(title) && !isDuplicateOfBreadcrumb;
+  const hasMainRow = Boolean(shouldShowBack || showTitle || description || action);
 
   return (
-    <div style={{ marginBottom: '24px', display: 'flex', flexDirection: 'column', gap: '8px', ...style }}>
+    <div className="page-header page-header--component" style={{ marginBottom: showTitle ? '24px' : '14px', display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '8px', ...style }}>
       {/* Breadcrumbs */}
       {breadcrumbs && breadcrumbs.length > 0 && (
-        <nav aria-label="Breadcrumb" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', color: '#64748b', fontWeight: '500' }}>
+        <nav aria-label="Breadcrumb" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', fontSize: '14px', color: '#64748b', fontWeight: '500' }}>
           {breadcrumbs.map((crumb, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <ChevronRight size={14} color="#94a3b8" />}
@@ -29,14 +36,16 @@ export const PageHeader = ({ breadcrumbs = [], title, description, action, onBac
       )}
 
       {/* Main Title Row */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      {hasMainRow && (
+      <div className="page-header-main" style={{ width: '100%', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
+        <div className="page-header-title-group" style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 auto', flexWrap: 'wrap' }}>
           {shouldShowBack && (
             <button
               type="button"
+              className="page-header-back-btn"
               onClick={handleBack}
-              aria-label="Go back"
-              title="Go back to previous page"
+              aria-label={backLabel || 'Go back'}
+              title={backLabel || 'Go back to previous page'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -44,7 +53,7 @@ export const PageHeader = ({ breadcrumbs = [], title, description, action, onBac
                 padding: '6px 14px',
                 borderRadius: '8px',
                 border: '1px solid #cbd5e1',
-                background: '#ffffff',
+                background: 'var(--bg-card)',
                 color: '#334155',
                 fontSize: '13.5px',
                 fontWeight: '600',
@@ -55,13 +64,15 @@ export const PageHeader = ({ breadcrumbs = [], title, description, action, onBac
               }}
             >
               <ArrowLeft size={17} />
-              <span>Back</span>
+              <span>{backLabel}</span>
             </button>
           )}
-          <div>
-            <h1 className="page-title" style={{ fontSize: '26px', fontWeight: '800', color: '#071746', margin: '0 0 4px 0', letterSpacing: '-0.025em', lineHeight: 1.2, ...titleStyle }}>
-              {title}
-            </h1>
+          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+            {showTitle && (
+              <h1 className="page-title" style={{ ...titleStyle }}>
+                {title}
+              </h1>
+            )}
             {description && (
               <p className="page-subtitle" style={{ fontSize: '13.5px', color: '#64748b', margin: 0, fontWeight: '400', lineHeight: 1.4 }}>
                 {description}
@@ -71,11 +82,12 @@ export const PageHeader = ({ breadcrumbs = [], title, description, action, onBac
         </div>
 
         {action && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             {action}
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

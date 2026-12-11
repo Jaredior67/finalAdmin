@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from './AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { parseCsmUnitCodeFromDocCode, resolveCsmUnitCode } from '../utils/csmDocCode';
+import { playSound } from '../utils/soundEffects';
 import {
   apiRegister,
   apiGetUsers,
@@ -28,28 +30,76 @@ import {
   apiAddCampusLocation,
   apiUpdateCampusLocation,
   apiDeleteCampusLocation,
+  apiGetOrgUnits,
+  apiCreateOrgUnit,
+  apiUpdateOrgUnit,
+  apiArchiveOrgUnit,
+  apiRestoreOrgUnit,
   apiGetJobRequests,
+  apiGetJobRequestStats,
   apiGetJobRequestById,
   apiConfirmSignedForm,
   apiUpdateJobRequestTrackingNo,
   apiUpdateJobRequestFormDetails,
   apiReviseJobRequest,
+  apiUpdateJobRequestStatus,
+  apiSupervisorAction,
+  apiAdminAction,
+  apiApproverAction,
+  apiAssignTechnician,
+  apiRespondToAssignment,
+  apiSendForVerification,
+  apiVerifyJobRequest,
+  apiCompleteStandardForm,
+  apiApproveFollowUpForm,
+  apiFlagReplacement,
+  apiReturnFlaggedToMaintenance,
+  apiUpdateProcurementStatus,
+  apiArchiveJobRequest,
+  apiUnarchiveJobRequest,
+  apiGetEvaluations,
+  apiSubmitEvaluation,
   apiSendContactMessage,
+  apiSendMessage,
+  apiEditMessage,
+  apiDeleteMessage,
   apiGetMessages,
-  apiGetMessageThread,
   apiReplyMessage,
+  apiEditReply,
+  apiDeleteReply,
   apiMarkMessageRead,
 } from '../backend/api';
 import { submitOrQueue } from '../utils/outbox';
+import { isServerBackedLocation, toLocalISODate } from './dataMappers';
+
+export { toLocalISODate };
 
 const DataContext = createContext();
 
-/* A campus location with a purely numeric id came from `campus_locations` in
-   the database; the seeded campus list and anything registered offline use
-   string ids such as "loc-adm-15". Only the string rows belong in the
-   localStorage cache — otherwise a row the admin deleted would be re-created
-   from a stale copy on the next reload. */
-export const isServerBackedLocation = (loc) => /^\d+$/.test(String(loc?.id ?? ''));
+export { isServerBackedLocation };
+
+// Defer non-critical JSON cache writes off the active frame so UI clicks and
+// transitions stay smooth.
+function scheduleIdleStorageWrite(
+  key,
+  getValue,
+  storage = (typeof window !== 'undefined' ? window.localStorage : null)
+) {
+  if (typeof window === 'undefined' || !storage) return () => {};
+  const run = () => {
+    try {
+      storage.setItem(key, JSON.stringify(getValue()));
+    } catch {
+      /* Ignore storage quota errors */
+    }
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    const id = window.requestIdleCallback(run, { timeout: 500 });
+    return () => window.cancelIdleCallback?.(id);
+  }
+  const timer = window.setTimeout(run, 0);
+  return () => window.clearTimeout(timer);
+}
 
 export const isNotificationForUser = (n, user, roleFlags = {}) => {
   if (!n || !user) return false;
@@ -155,7 +205,7 @@ export const INITIAL_SAMPLE_NOTIFICATIONS = [
   },
   {
     id: 'notif-init-03',
-    title: 'Account Verified by Admin',
+    title: 'Account Verified by the PDAS Director',
     text: 'Dr. Elena Ramos (Faculty) account verified and approved. Access granted.',
     time: '1d ago',
     unread: false,
@@ -192,7 +242,6 @@ export const INITIAL_OFFICES = [
   'Office of Instruction',
   'Extension Services Office',
   'Research Office',
-  'Research Services Office',
   'Office of the Bids and Awards Committee (BAC)',
   'Office of the Legal Affairs Coordinator',
   'Human Resource Management Office (HRMO)',
@@ -211,11 +260,6 @@ export const INITIAL_OFFICES = [
   'Office of Gender and Development (GAD)',
   'Office of the Management Information System (MIS)',
   'Public Information and Communications Office (PICO)/Publication Office',
-  'Office of the BSIT Coordinator',
-  'Office of the BSHM Coordinator',
-  'Office of the BIT Coordinator',
-  'Office of the BTVTED Coordinator',
-  'Office of the BSE Coordinator',
   'Quality Assurance Office',
   'Medical/Dental Clinic',
   'Office of Guidance and Counseling Center',
@@ -232,7 +276,7 @@ export const INITIAL_OFFICES = [
 export const INITIAL_DEPARTMENTS = [
   'BSIT',
   'BSHM',
-  'BIT',
+  'BIndTech',
   'BTVTED',
   'BSE'
 ];
@@ -264,7 +308,7 @@ export const DEFAULT_FORM_TEMPLATE_CONFIG = {
   // Body Layout & Typography
   fontFamily: 'serif', // 'serif' ("Times New Roman") | 'sans' ("Inter", Arial, sans-serif)
   showDefectPhoto: true,
-  showVerificationQr: true,
+  showVerificationQr: false,
   trackingLabel: 'Tracking Number:',
   clientNameLabel: 'Name of Client:',
   clientOfficeLabel: 'Office of Client:',
@@ -432,36 +476,81 @@ const INITIAL_MESSAGES = [];
  * initialisers, the throw happens while rendering DataProvider, so it takes
  * down EVERY screen for EVERY role. A cache read must never be able to brick
  * the app. */
-const readJson = (key, fallback) => {
+const tabStorage = () => (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+
+const readJson = (key, fallback, storage = (typeof localStorage !== 'undefined' ? localStorage : null)) => {
+  if (!storage) return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = storage.getItem(key);
     if (raw == null) return fallback;
     const parsed = JSON.parse(raw);
     return parsed ?? fallback;
   } catch {
-    try { localStorage.removeItem(key); } catch { /* private browsing */ }
+    try { storage.removeItem(key); } catch { /* private browsing */ }
     return fallback;
   }
 };
 
-const writeJson = (key, val) => {
+const writeJson = (key, val, storage = (typeof localStorage !== 'undefined' ? localStorage : null)) => {
+  if (!storage) return;
   try {
-    localStorage.setItem(key, JSON.stringify(val));
+    storage.setItem(key, JSON.stringify(val));
   } catch { /* private browsing */ }
 };
-
-/* The campus calendar stores its dates as local YYYY-MM-DD strings, so every
-   "today" comparison has to be built the same way. toISOString() converts to
-   UTC first, which is a different calendar day for the eight hours after
-   midnight at UTC+8 — the time zone this system actually runs in. */
-export const toLocalISODate = (date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 export const DataProvider = ({ children }) => {
   const { currentUser, isAdmin, isSuperAdmin, isMaintenance, isFacultyOrStaff } = useAuth();
   const { toast } = useToast();
-  const [offices, setOffices] = useState(() => readJson('fixit_pdas_offices_v5', INITIAL_OFFICES));
-  const [departments, setDepartments] = useState(() => readJson('fixit_pdas_departments_v5', INITIAL_DEPARTMENTS));
+  const [offices, setOffices] = useState(() => INITIAL_OFFICES);
+  const [departments, setDepartments] = useState(() => INITIAL_DEPARTMENTS);
+  const [orgUnits, setOrgUnits] = useState([]);
+  const [isLoadingOrgUnits, setIsLoadingOrgUnits] = useState(false);
+
+  const refreshOrgUnits = React.useCallback(async () => {
+    if (!currentUser) return;
+    setIsLoadingOrgUnits(true);
+    try {
+      const list = await apiGetOrgUnits({ includeArchived: true });
+      setOrgUnits(list);
+      const activeList = list.filter((u) => !u.isArchived);
+      const serverOffices = activeList.filter((u) => u.type === 'office').map((u) => u.name);
+      const serverDepts = activeList.filter((u) => u.type === 'department').map((u) => u.name);
+      if (serverOffices.length > 0) setOffices(serverOffices);
+      if (serverDepts.length > 0) setDepartments(serverDepts);
+    } catch {
+      // Keep clean fallback lists when offline
+    } finally {
+      setIsLoadingOrgUnits(false);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    refreshOrgUnits();
+  }, [refreshOrgUnits]);
+
+  const createOrgUnit = async (unitData) => {
+    const res = await apiCreateOrgUnit(unitData);
+    await Promise.all([refreshOrgUnits(), refreshUserData()]);
+    return res;
+  };
+
+  const updateOrgUnit = async (id, unitData) => {
+    const res = await apiUpdateOrgUnit(id, unitData);
+    await Promise.all([refreshOrgUnits(), refreshUserData()]);
+    return res;
+  };
+
+  const archiveOrgUnit = async (id) => {
+    const res = await apiArchiveOrgUnit(id);
+    await Promise.all([refreshOrgUnits(), refreshUserData()]);
+    return res;
+  };
+
+  const restoreOrgUnit = async (id) => {
+    const res = await apiRestoreOrgUnit(id);
+    await Promise.all([refreshOrgUnits(), refreshUserData()]);
+    return res;
+  };
   // Requisitions come from MySQL on login and are never faked: there is no
   // sample set to fall back on, because a fabricated ticket is indistinguishable
   // from a real one once it is on screen. If the server is unreachable the list
@@ -471,7 +560,7 @@ export const DataProvider = ({ children }) => {
 
   // Same reasoning: an empty cache means no schedules on record. The previous
   // fallback rendered three fabricated campus inspections on a live system.
-  const [calendarEvents, setCalendarEvents] = useState(() => readJson('fixit_pdas_calendar_v3', []));
+  const [calendarEvents, setCalendarEvents] = useState(() => readJson('fixit_pdas_calendar_v3', [], tabStorage()));
 
   // users, pendingRegistrations, and rejectedRegistrations are now backed by
   // the real MySQL database via the backend API (see backend/api.js), not
@@ -524,7 +613,6 @@ export const DataProvider = ({ children }) => {
   const refreshStatusCounts = React.useCallback(async () => {
     if (!currentUser) return;
     try {
-      const { apiGetJobRequestStats } = await import('../backend/api');
       const stats = await apiGetJobRequestStats({ archived: false });
       setStatusCounts(stats?.byStatus || {});
       setStatusCountsLoaded(true);
@@ -576,10 +664,21 @@ export const DataProvider = ({ children }) => {
       const total = (activePage?.total ?? 0) + (archivedPage?.total ?? 0);
       setRequisitionTotal(total);
 
-      if (rows.length > 0) {
+      if (rows.length === 0) {
+        setRequisitions([]);
+      } else if (rows.length > 0) {
         // Normalize DB shape to the shape the UI expects
-        const normalized = rows.map(r => ({
-          ...r,
+        const normalized = rows.map(r => {
+          let det = {};
+          try {
+            det = typeof r.request_details === 'string'
+              ? JSON.parse(r.request_details)
+              : (r.request_details || {});
+          } catch {
+            det = {};
+          }
+          return {
+            ...r,
           id_raw: r.id,
           id: r.ticket_no || r.id,
           ticket_no: r.ticket_no,
@@ -627,6 +726,18 @@ export const DataProvider = ({ children }) => {
               ? r.scheduled_date.slice(0, 10)
               : toLocalISODate(new Date(r.scheduled_date)))
             : '',
+          scheduledStartTime: r.scheduled_start_time ? String(r.scheduled_start_time).slice(0, 5) : '',
+          scheduledEndTime: r.scheduled_end_time ? String(r.scheduled_end_time).slice(0, 5) : '',
+          assignmentStatus: r.assignment_status || 'unassigned',
+          assignmentRespondedAt: r.assignment_responded_at || null,
+          assignmentDeclineRemarks: r.assignment_decline_remarks || '',
+          lastDeclinedBy: r.last_declined_by || '',
+          verifierId: r.verifier_id ?? null,
+          verifierName: r.verifier_name || '',
+          verificationStatus: r.verification_status || 'unverified',
+          verifiedBy: r.verified_by ?? null,
+          verifiedAt: r.verified_at || null,
+          verificationRemarks: r.verification_remarks || '',
           isArchived: !!r.is_archived,
           archivedAt: r.archived_at || null,
           requesterApproved: !!r.requester_approved,
@@ -658,68 +769,41 @@ export const DataProvider = ({ children }) => {
               : '',
           },
           timeline: r.history || r.timeline || [],
-          materialsUsed: r.materials_used || (() => {
-            try {
-              const det = typeof r.request_details === 'string' ? JSON.parse(r.request_details) : (r.request_details || {});
-              return det.materialsUsed || '';
-            } catch { return ''; }
-          })(),
-          completionPhotoUrl: r.completion_photo_url || (() => {
-            try {
-              const det = typeof r.request_details === 'string' ? JSON.parse(r.request_details) : (r.request_details || {});
-              return det.completionPhotoUrl || '';
-            } catch { return ''; }
-          })(),
+          materialsUsed: r.materials_used || det.materialsUsed || '',
+          completionPhotoUrl: r.completion_photo_url || det.completionPhotoUrl || '',
           signedFormConfirmed: !!r.signed_form_confirmed,
-          signedFormScanUrl: (() => {
-            try {
-              const det = typeof r.request_details === 'string' ? JSON.parse(r.request_details) : (r.request_details || {});
-              return det.signedFormScanUrl || '';
-            } catch { return ''; }
-          })(),
+          signedFormScanUrl: det.signedFormScanUrl || '',
           // Unpack stored JSON details (scopeOfWorks, actionTaken, finalAction)
-          ...(() => {
-            try {
-              const det = typeof r.request_details === 'string'
-                ? JSON.parse(r.request_details)
-                : (r.request_details || {});
-              // Restore maintenanceFlag for 'Cannot Complete' flags stored in request_details.
-              // This prevents the flag from being lost after a page reload.
-              const restoredMaintenanceFlag =
-                det.maintenanceFlagType === 'Cannot Complete'
-                  ? {
-                      type: 'Cannot Complete',
-                      reason: det.maintenanceFlagReason || '',
-                      scheduledWork: det.scheduledWork || '',
-                      scheduledDate: det.scheduledDate || '',
-                      scheduledTime: det.scheduledTime || '',
-                      flaggedBy: r.replacement_flagged_by || '',
-                      flaggedDate: r.replacement_flagged_at
-                        ? new Date(r.replacement_flagged_at).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-                        : ''
-                    }
-                  : null;
-              return {
-                ...(det.title ? { title: det.title } : {}),
-                ...(det.notes ? { notes: det.notes } : {}),
-                scopeOfWorks: det.scopeOfWorks || undefined,
-                actionTaken: det.actionTaken || undefined,
-                finalAction: det.finalAction || (r.campus_admin_approved || r.status === 'Approved' ? {
-                  status: 'Approved',
-                  remarks: r.campus_admin_remarks || '',
-                  date: r.campus_admin_approved_at || ''
-                } : (r.rejection_stage === 'approver' ? {
-                  status: 'Disapproved',
-                  remarks: r.rejection_remarks || '',
-                  date: ''
-                } : undefined)),
-                ...(restoredMaintenanceFlag ? { maintenanceFlag: restoredMaintenanceFlag } : {})
-              };
-            } catch {
-              return {};
-            }
-          })()
-        }));
+          ...(det.title ? { title: det.title } : {}),
+          ...(det.notes ? { notes: det.notes } : {}),
+          scopeOfWorks: det.scopeOfWorks || undefined,
+          actionTaken: det.actionTaken || undefined,
+          finalAction: det.finalAction || (r.campus_admin_approved || r.status === 'Approved' ? {
+            status: 'Approved',
+            remarks: r.campus_admin_remarks || '',
+            date: r.campus_admin_approved_at || ''
+          } : (r.rejection_stage === 'approver' ? {
+            status: 'Disapproved',
+            remarks: r.rejection_remarks || '',
+            date: ''
+          } : undefined)),
+          ...(det.maintenanceFlagType === 'Cannot Complete'
+            ? {
+                maintenanceFlag: {
+                  type: 'Cannot Complete',
+                  reason: det.maintenanceFlagReason || '',
+                  scheduledWork: det.scheduledWork || '',
+                  scheduledDate: det.scheduledDate || '',
+                  scheduledTime: det.scheduledTime || '',
+                  flaggedBy: r.replacement_flagged_by || '',
+                  flaggedDate: r.replacement_flagged_at
+                    ? new Date(r.replacement_flagged_at).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                    : ''
+                }
+              }
+            : {})
+        };
+        });
         setRequisitions(prev => {
           const prevPhotos = new Map();
           prev.forEach(item => {
@@ -756,7 +840,7 @@ export const DataProvider = ({ children }) => {
     // other. The counts are a second, smaller query, so this costs one extra
     // round trip per refresh rather than a second refresh.
     refreshStatusCounts();
-  }, [currentUser, refreshStatusCounts]);
+  }, [currentUser, isAdmin, isSuperAdmin, refreshStatusCounts]);
 
   useEffect(() => {
     refreshRequisitions();
@@ -769,16 +853,26 @@ export const DataProvider = ({ children }) => {
      on a tile and the row under it can never come from different sets. Hidden
      tabs skip the tick so a window left in the background stops hitting the
      API, and visibilitychange catches up the moment the tab is looked at again. */
+  const lastReqWakeSyncRef = useRef(0);
   useEffect(() => {
     if (!currentUser) return undefined;
     const sync = () => {
       if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastReqWakeSyncRef.current < 2000) return;
+      lastReqWakeSyncRef.current = now;
       refreshRequisitions();
     };
     const id = window.setInterval(sync, 30 * 1000);
+    window.addEventListener('focus', sync);
+    window.addEventListener('online', sync);
+    window.addEventListener('pageshow', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {
       window.clearInterval(id);
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('online', sync);
+      window.removeEventListener('pageshow', sync);
       document.removeEventListener('visibilitychange', sync);
     };
   }, [currentUser, refreshRequisitions]);
@@ -798,14 +892,10 @@ export const DataProvider = ({ children }) => {
   // write-through cache for offline resilience. When the DB is reset (empty),
   // the cache is cleared on the next fetch. We start with the cached value for
   // instant display, but the DB sync immediately corrects any stale threads.
-  const [messages, setMessages] = useState(() => readJson('fixit_pdas_messages_v4', INITIAL_MESSAGES));
+  const [messages, setMessages] = useState(() => readJson('fixit_pdas_messages_v4', INITIAL_MESSAGES, tabStorage()));
 
   useEffect(() => {
-    try {
-      localStorage.setItem('fixit_pdas_messages_v4', JSON.stringify(messages));
-    } catch (e) {
-      console.warn('Failed to save messages to localStorage:', e);
-    }
+    return scheduleIdleStorageWrite('fixit_pdas_messages_v4', () => messages, tabStorage());
   }, [messages]);
 
   // Live notifications from MySQL — no localStorage fallback.
@@ -816,6 +906,10 @@ export const DataProvider = ({ children }) => {
   const [archivedNotifications, setArchivedNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const notifPollRef = useRef(null);
+  const hasHydratedNotifsRef = useRef(false);
+  const seenNotifIdsRef = useRef(new Set());
+  const hasHydratedMessagesRef = useRef(false);
+  const seenMessageCountByIdRef = useRef(new Map());
 
   const fetchNotifications = React.useCallback(async () => {
     if (!currentUser) return;
@@ -842,25 +936,93 @@ export const DataProvider = ({ children }) => {
 
       if (activeResult.status === 'fulfilled') {
         const mapped = mapRows(activeResult.value);
-        setAllNotifications(mapped);
+
+        // Play a single polite chime only for brand-new unread notifications arriving after initial hydration
+        if (!hasHydratedNotifsRef.current) {
+          hasHydratedNotifsRef.current = true;
+          seenNotifIdsRef.current = new Set(mapped.map((n) => String(n.id)));
+        } else {
+          const freshUnread = mapped.filter(
+            (n) => n.unread && !seenNotifIdsRef.current.has(String(n.id))
+          );
+          for (const n of mapped) seenNotifIdsRef.current.add(String(n.id));
+
+          if (freshUnread.length > 0) {
+            const hasUrgent = freshUnread.some((n) =>
+              /urgent|emergency|hazard|high risk/i.test(`${n.title || ''} ${n.text || ''}`)
+            );
+            const hasMsg = freshUnread.some((n) =>
+              /message|reply|inquiry/i.test(`${n.title || ''} ${n.link || ''}`)
+            );
+            playSound(hasUrgent ? 'urgent' : hasMsg ? 'message' : 'notification');
+          }
+        }
+
+        setAllNotifications(prev => {
+          if (
+            prev.length === mapped.length &&
+            prev.every((p, i) => p.id === mapped[i].id && p.unread === mapped[i].unread && p.time === mapped[i].time)
+          ) {
+            return prev;
+          }
+          return mapped;
+        });
         const serverUnread = activeResult.value?.unread_count;
-        setUnreadCount(typeof serverUnread === 'number' ? serverUnread : mapped.filter(n => n.unread).length);
+        const nextUnread = typeof serverUnread === 'number' ? serverUnread : mapped.filter(n => n.unread).length;
+        setUnreadCount(prev => (prev === nextUnread ? prev : nextUnread));
       }
       if (archivedResult.status === 'fulfilled') {
-        setArchivedNotifications(mapRows(archivedResult.value));
+        const mappedArchived = mapRows(archivedResult.value);
+        setArchivedNotifications(prev => {
+          if (
+            prev.length === mappedArchived.length &&
+            prev.every((p, i) => p.id === mappedArchived[i].id && p.archivedAt === mappedArchived[i].archivedAt)
+          ) {
+            return prev;
+          }
+          return mappedArchived;
+        });
       }
     } catch {
       // Offline or backend down — keep existing state, don't clear
     }
   }, [currentUser]);
 
+  // Reset notification state whenever the active account changes or signs out
+  // so a newly created account never sees lingering notifications from a prior session.
+  const activeUserId = currentUser?.id ?? null;
+  useEffect(() => {
+    hasHydratedNotifsRef.current = false;
+    seenNotifIdsRef.current = new Set();
+    hasHydratedMessagesRef.current = false;
+    seenMessageCountByIdRef.current = new Map();
+    setAllNotifications([]);
+    setArchivedNotifications([]);
+    setUnreadCount(0);
+  }, [activeUserId]);
+
+  const lastNotifWakeSyncRef = useRef(0);
   useEffect(() => {
     fetchNotifications();
-    notifPollRef.current = setInterval(() => {
+    const syncNotifs = () => {
       if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastNotifWakeSyncRef.current < 2000) return;
+      lastNotifWakeSyncRef.current = now;
       fetchNotifications();
-    }, 30 * 1000); // 30-second poll
-    return () => clearInterval(notifPollRef.current);
+    };
+    notifPollRef.current = setInterval(syncNotifs, 30 * 1000); // 30-second poll
+    window.addEventListener('focus', syncNotifs);
+    window.addEventListener('online', syncNotifs);
+    window.addEventListener('pageshow', syncNotifs);
+    document.addEventListener('visibilitychange', syncNotifs);
+    return () => {
+      clearInterval(notifPollRef.current);
+      window.removeEventListener('focus', syncNotifs);
+      window.removeEventListener('online', syncNotifs);
+      window.removeEventListener('pageshow', syncNotifs);
+      document.removeEventListener('visibilitychange', syncNotifs);
+    };
   }, [fetchNotifications]);
 
   const fetchBackendMessages = React.useCallback(async () => {
@@ -869,106 +1031,156 @@ export const DataProvider = ({ children }) => {
       const rows = await apiGetMessages();
       if (!Array.isArray(rows)) return;
 
-      setMessages(prev => {
-        const existingMap = new Map();
-        prev.forEach(m => {
-          if (m.backendId) existingMap.set(String(m.backendId), m);
-          if (m.id && String(m.id).startsWith('db_msg_')) {
-            existingMap.set(String(m.id).replace('db_msg_', ''), m);
-          }
-        });
-
-        const serverMapped = rows.map(r => {
-          const rowIdStr = String(r.id);
-          const existing = existingMap.get(rowIdStr);
-          const isContact = Boolean(r.contact_name || r.contact_email);
-          const senderLabel = isContact
-            ? `${r.contact_name} (${r.contact_email})`
-            : (r.sender_name || 'Visitor');
-          const timeFormatted = r.created_at ? new Date(r.created_at).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-          }) : 'Recently';
-
-          const replies = Array.isArray(r.replies) ? r.replies.map(rep => ({
-            sender: rep.sender_name || 'PDAS Director',
-            text: rep.body,
-            time: rep.created_at ? new Date(rep.created_at).toLocaleString([], {
+      const myId = Number(currentUser.id);
+      const fmtMsgTime = (iso) => (
+        iso
+          ? new Date(iso).toLocaleString([], {
               month: 'short',
               day: 'numeric',
               hour: '2-digit',
               minute: '2-digit'
-            }) : 'Recently'
+            })
+          : 'Recently'
+      );
+
+      setMessages(prev => {
+        if (rows.length === 0) {
+          try { sessionStorage.removeItem('fixit_pdas_messages_v4'); } catch { /* private browsing */ }
+          return [];
+        }
+
+        const serverMapped = rows.map(r => {
+          const isContact = Boolean(r.contact_name || r.contact_email || r.sender_id == null);
+          const sentByMe = !isContact && Number(r.sender_id) === myId;
+          const senderLabel = isContact
+            ? `${r.contact_name || 'Visitor'}${r.contact_email ? ` (${r.contact_email})` : ''}`
+            : (r.sender_name || r.sender_email || 'User');
+          const recipientLabel = r.recipient_name || r.recipient_email || 'Recipient';
+          const counterpartLabel = sentByMe ? recipientLabel : senderLabel;
+          const timeFormatted = fmtMsgTime(r.created_at);
+
+          const replies = Array.isArray(r.replies) ? r.replies.map(rep => ({
+            replyId: rep.id,
+            senderId: rep.sender_id,
+            sender: rep.sender_name || 'User',
+            senderRole: rep.sender_role || '',
+            text: rep.body || '',
+            edited: Boolean(rep.edited_at),
+            time: fmtMsgTime(rep.created_at)
           })) : [];
 
           const initialMsgItem = {
+            isRoot: true,
+            messageId: r.id,
+            senderId: r.sender_id,
             sender: senderLabel,
+            senderRole: isContact ? 'Public Visitor' : (r.sender_role || ''),
             text: r.body || '',
+            edited: Boolean(r.edited_at),
             time: timeFormatted
           };
 
           const fullThread = [initialMsgItem, ...replies];
-
-          if (existing) {
-            return {
-              ...existing,
-              backendId: r.id,
-              subject: r.subject || existing.subject,
-              unread: typeof existing.unread === 'boolean' ? existing.unread : !Boolean(r.is_read),
-              thread: fullThread.length >= existing.thread.length ? fullThread : existing.thread,
-              preview: fullThread[fullThread.length - 1]?.text || r.body || existing.preview
-            };
-          }
+          const lastItem = fullThread[fullThread.length - 1];
+          const effectiveLastSender = r.last_sender_id ?? r.sender_id;
+          const isUnread = typeof r.is_unread_for_me === 'boolean'
+            ? r.is_unread_for_me
+            : (!r.is_read && Number(effectiveLastSender) !== myId);
 
           return {
             id: `db_msg_${r.id}`,
             backendId: r.id,
-            sender: senderLabel,
+            senderId: r.sender_id,
+            recipientId: r.recipient_id,
+            lastSenderId: effectiveLastSender,
+            sender: counterpartLabel,
+            counterpart: counterpartLabel,
             contactName: r.contact_name || '',
             contactEmail: r.contact_email || '',
-            role: isContact ? 'Public Visitor' : 'Requester',
-            controlNo: isContact ? 'PUBLIC-CONTACT' : `MSG-${String(r.id).padStart(4, '0')}`,
+            role: isContact ? 'Public Visitor' : (sentByMe ? (r.recipient_role || 'Participant') : (r.sender_role || 'Participant')),
+            controlNo: r.control_no || (isContact ? 'PUBLIC-CONTACT' : `MSG-${String(r.id).padStart(4, '0')}`),
             subject: r.subject || (isContact ? `Inquiry from ${r.contact_name}` : 'Direct Message'),
-            time: timeFormatted,
-            unread: !Boolean(r.is_read),
-            preview: fullThread[fullThread.length - 1]?.text || r.body || '',
+            time: lastItem?.time || fmtMsgTime(r.updated_at || r.created_at),
+            unread: isUnread,
+            preview: lastItem?.text || r.body || '',
             thread: fullThread
           };
         });
 
-        // When the DB is empty (after a data reset) return only what the server
-        // knows about. Non-server / localStorage-only threads are discarded so
-        // the inbox matches the database exactly — stale cached threads no longer
-        // ghost-appear after a full data wipe.
-        if (rows.length === 0) {
-          try { localStorage.removeItem('fixit_pdas_messages_v4'); } catch { /* private browsing */ }
-          return [];
-        }
-
-        // Keep non-server local threads (offline drafts, unsynced items)
         const serverIds = new Set(rows.map(r => String(r.id)));
         const nonServerThreads = prev.filter(m => {
           const bid = m.backendId ? String(m.backendId) : null;
           const did = m.id && String(m.id).startsWith('db_msg_') ? String(m.id).replace('db_msg_', '') : null;
-          return !(bid && serverIds.has(bid)) && !(did && serverIds.has(did));
+          return !bid && !did && !serverIds.has(String(m.id));
         });
 
-        return [...serverMapped, ...nonServerThreads];
+        const nextMessages = [...serverMapped, ...nonServerThreads];
+
+        // Play message tone only when a brand-new incoming message or reply arrives after hydration
+        if (!hasHydratedMessagesRef.current) {
+          hasHydratedMessagesRef.current = true;
+          const map = new Map();
+          for (const t of serverMapped) map.set(String(t.id), t.thread.length);
+          seenMessageCountByIdRef.current = map;
+        } else {
+          let hasNewIncoming = false;
+          for (const t of serverMapped) {
+            const key = String(t.id);
+            const prevLen = seenMessageCountByIdRef.current.get(key) ?? 0;
+            if (t.thread.length > prevLen && t.unread && Number(t.lastSenderId) !== myId) {
+              hasNewIncoming = true;
+            }
+            seenMessageCountByIdRef.current.set(key, t.thread.length);
+          }
+          if (hasNewIncoming) {
+            playSound('message');
+          }
+        }
+
+        if (
+          prev.length === nextMessages.length &&
+          prev.every((p, i) => {
+            const n = nextMessages[i];
+            return (
+              p.id === n.id &&
+              p.unread === n.unread &&
+              p.time === n.time &&
+              p.preview === n.preview &&
+              (p.thread?.length || 0) === (n.thread?.length || 0)
+            );
+          })
+        ) {
+          return prev;
+        }
+        return nextMessages;
       });
     } catch {
       // Offline or network error
     }
   }, [currentUser]);
 
+  const lastMsgWakeSyncRef = useRef(0);
   useEffect(() => {
     fetchBackendMessages();
-    const msgPoll = setInterval(() => {
+    const syncIfVisible = () => {
       if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastMsgWakeSyncRef.current < 2000) return;
+      lastMsgWakeSyncRef.current = now;
       fetchBackendMessages();
-    }, 20 * 1000);
-    return () => clearInterval(msgPoll);
+    };
+    const msgPoll = setInterval(syncIfVisible, 15 * 1000);
+    window.addEventListener('focus', syncIfVisible);
+    window.addEventListener('online', syncIfVisible);
+    window.addEventListener('pageshow', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+    return () => {
+      clearInterval(msgPoll);
+      window.removeEventListener('focus', syncIfVisible);
+      window.removeEventListener('online', syncIfVisible);
+      window.removeEventListener('pageshow', syncIfVisible);
+      document.removeEventListener('visibilitychange', syncIfVisible);
+    };
   }, [fetchBackendMessages]);
 
   // When an offline outbox item finishes syncing, refresh list, messages and notifications
@@ -1072,7 +1284,7 @@ export const DataProvider = ({ children }) => {
     setUnreadCount(prev => Math.max(0, prev - 1));
   };
 
-  const archiveNotification = async (id) => {
+  const archiveNotification = async (id, { skipUndo = false, silent = false } = {}) => {
     const target = allNotifications.find(n => n.id === id) || archivedNotifications.find(n => n.id === id);
     try {
       await apiArchiveNotification(id);
@@ -1091,11 +1303,22 @@ export const DataProvider = ({ children }) => {
         ...prev.filter(n => n.id !== id),
       ]);
     }
-    toast('Notification moved to the Archive Center.', 'info');
+    if (!silent) {
+      toast(
+        'Notification moved to archive.',
+        'info',
+        skipUndo
+          ? {}
+          : {
+              actionLabel: 'Undo',
+              onAction: () => restoreNotification(id, { skipUndo: true }),
+            }
+      );
+    }
     return true;
   };
 
-  const restoreNotification = async (id) => {
+  const restoreNotification = async (id, { skipUndo = false, silent = false } = {}) => {
     try {
       await apiRestoreNotification(id);
     } catch (err) {
@@ -1104,14 +1327,28 @@ export const DataProvider = ({ children }) => {
     }
     setArchivedNotifications(prev => prev.filter(n => n.id !== id));
     await fetchNotifications();
-    toast('Notification restored to your inbox.', 'info');
+    if (!silent) {
+      toast(
+        'Notification restored to your inbox.',
+        'success',
+        skipUndo
+          ? {}
+          : {
+              actionLabel: 'Undo',
+              onAction: () => archiveNotification(id, { skipUndo: true }),
+            }
+      );
+    }
     return true;
   };
 
   const deleteNotification = async (id) => {
     try {
       await apiDeleteNotification(id);
-    } catch { /* best-effort */ }
+    } catch (err) {
+      toast(`Could not delete notification: ${err?.message || 'request failed.'}`, 'error');
+      return false;
+    }
     setAllNotifications(prev => {
       const n = prev.find(x => x.id === id);
       if (n?.unread) setUnreadCount(c => Math.max(0, c - 1));
@@ -1119,32 +1356,78 @@ export const DataProvider = ({ children }) => {
     });
     setArchivedNotifications(prev => prev.filter(x => x.id !== id));
     toast('Notification deleted.', 'info');
+    return true;
   };
 
   const clearAllNotifications = async () => {
     try {
       await apiClearAllNotifications();
-    } catch { /* best-effort */ }
+    } catch (err) {
+      toast(`Could not clear notifications: ${err?.message || 'request failed.'}`, 'error');
+      return false;
+    }
     setAllNotifications([]);
     setArchivedNotifications([]);
     setUnreadCount(0);
     toast('All notifications cleared.', 'info');
+    return true;
   };
 
-  const [evaluations, setEvaluations] = useState(() => readJson('fixit_pdas_evaluations_v3', []));
+  const [evaluations, setEvaluations] = useState(() => readJson('fixit_pdas_evaluations_v3', [], tabStorage()));
+
+  // Isolate user-scoped state cleanly whenever signing out or switching accounts
+  const prevSessionUserIdRef = useRef(currentUser?.id ?? null);
+  useEffect(() => {
+    const nextId = currentUser?.id ?? null;
+    if (prevSessionUserIdRef.current === nextId) return;
+    prevSessionUserIdRef.current = nextId;
+
+    setRequisitions([]);
+    setRequisitionTotal(0);
+    setStatusCounts({});
+    setStatusCountsLoaded(false);
+    setMessages([]);
+    setEvaluations([]);
+    setAllNotifications([]);
+    setArchivedNotifications([]);
+    setUnreadCount(0);
+    setMessageParticipants([]);
+    setUsers([]);
+    setPendingRegistrations([]);
+    setRejectedRegistrations([]);
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('fixit_pdas_messages_v4');
+        sessionStorage.removeItem('fixit_pdas_evaluations_v3');
+        sessionStorage.removeItem('fixit_pdas_calendar_v3');
+      }
+    } catch { /* private browsing */ }
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (!currentUser) return;
-    import('../backend/api').then(({ apiGetEvaluations }) => {
-      apiGetEvaluations()
-        .then(rows => {
-          if (Array.isArray(rows)) {
-            const mapped = rows.map(ev => ({
+    apiGetEvaluations()
+      .then(rows => {
+        if (Array.isArray(rows)) {
+          const mapped = rows.map(ev => {
+            const parsedCsm = typeof ev.csm_data === 'string'
+              ? (() => { try { return JSON.parse(ev.csm_data); } catch { return null; } })()
+              : (ev.csm_data || null);
+            const mappedDocCode = ev.csm_doc_code || parsedCsm?.docCode || '';
+            const mappedDepartmentCode =
+              parsedCsm?.departmentCode ||
+              parseCsmUnitCodeFromDocCode(mappedDocCode) ||
+              (ev.requester_department ? resolveCsmUnitCode(ev.requester_department) : '');
+            return {
               id: ev.id ? `EVAL-${ev.id}` : `EVAL-${Date.now()}`,
               backendId: ev.id,
+              docCode: mappedDocCode,
+              departmentCode: mappedDepartmentCode,
+              requesterDepartment: ev.requester_department || '',
               reqId: ev.ticket_no || ev.job_request_id,
               jobRequestId: ev.job_request_id,
-              controlNo: ev.ticket_no || ev.job_request_id,
+              controlNo: ev.official_tracking_no || ev.ticket_no || ev.job_request_id,
               category: ev.category || 'General',
               location: [ev.building, ev.floor, ev.room].filter(Boolean).join(' - ') || 'Unknown',
               resolutionStatus: ev.resolution_status || 'Completed',
@@ -1159,7 +1442,7 @@ export const DataProvider = ({ children }) => {
               consent: ev.consent ?? 1,
               clientType: ev.client_type || 'Government',
               region: ev.region || 'Region VI - Western Visayas',
-              serviceAvailed: ev.service_availed || ev.ticket_no,
+              serviceAvailed: ev.service_availed || ev.official_tracking_no || ev.ticket_no,
               cc1: ev.cc1,
               cc2: ev.cc2,
               cc3: ev.cc3,
@@ -1173,14 +1456,14 @@ export const DataProvider = ({ children }) => {
               sqd7: ev.sqd7,
               sqd8: ev.sqd8,
               suggestions: ev.suggestions,
-              csmData: ev.csm_data
-            }));
-            setEvaluations(mapped);
-            writeJson('fixit_pdas_evaluations_v3', mapped);
-          }
-        })
-        .catch(() => {});
-    });
+              csmData: parsedCsm
+            };
+          });
+          setEvaluations(mapped);
+          writeJson('fixit_pdas_evaluations_v3', mapped, tabStorage());
+        }
+      })
+      .catch(() => {});
   }, [currentUser?.id]);
 
   // QF-PDAS-DC-01 Tracking Number sequence config (admin-editable).
@@ -1232,7 +1515,10 @@ export const DataProvider = ({ children }) => {
     return { ...DEFAULT_CSM_TEMPLATE_CONFIG };
   };
 
-  const [campusLocations, setCampusLocations] = useState(() => readJson('fixit_pdas_campus_locations_v5', INITIAL_CAMPUS_LOCATIONS));
+  const [campusLocations, setCampusLocations] = useState(() => {
+    const cached = readJson('fixit_pdas_campus_locations_v5', INITIAL_CAMPUS_LOCATIONS);
+    return Array.isArray(cached) && cached.length > 0 ? cached : INITIAL_CAMPUS_LOCATIONS;
+  });
 
   /* The registry has a server copy — `campus_locations`, exposed by
      lookupRoutes — and nothing ever read or wrote it, so the table sat empty
@@ -1283,18 +1569,18 @@ export const DataProvider = ({ children }) => {
 
   // Persist the local-only rows. Database rows are read back on the next load.
   useEffect(() => {
-    localStorage.setItem(
+    return scheduleIdleStorageWrite(
       'fixit_pdas_campus_locations_v5',
-      JSON.stringify(campusLocations.filter((loc) => !isServerBackedLocation(loc)))
+      () => campusLocations.filter((loc) => !isServerBackedLocation(loc))
     );
   }, [campusLocations]);
 
   useEffect(() => {
-    localStorage.setItem('fixit_pdas_offices_v5', JSON.stringify(offices));
+    return scheduleIdleStorageWrite('fixit_pdas_offices_v5', () => offices);
   }, [offices]);
 
   useEffect(() => {
-    localStorage.setItem('fixit_pdas_departments_v5', JSON.stringify(departments));
+    return scheduleIdleStorageWrite('fixit_pdas_departments_v5', () => departments);
   }, [departments]);
 
   // Requisitions are stored in MySQL — no localStorage sync needed.
@@ -1303,15 +1589,15 @@ export const DataProvider = ({ children }) => {
   // there is nothing to mirror back to localStorage on every change.
 
   useEffect(() => {
-    localStorage.setItem('fixit_pdas_calendar_v3', JSON.stringify(calendarEvents));
+    return scheduleIdleStorageWrite('fixit_pdas_calendar_v3', () => calendarEvents, tabStorage());
   }, [calendarEvents]);
 
   useEffect(() => {
-    localStorage.setItem('fixit_pdas_evaluations_v3', JSON.stringify(evaluations));
+    return scheduleIdleStorageWrite('fixit_pdas_evaluations_v3', () => evaluations, tabStorage());
   }, [evaluations]);
 
   useEffect(() => {
-    localStorage.setItem('fixit_pdas_tracking_config_v1', JSON.stringify(trackingConfig));
+    return scheduleIdleStorageWrite('fixit_pdas_tracking_config_v1', () => trackingConfig);
   }, [trackingConfig]);
 
   // ── Tracking Number helpers (Final Approval only) ──────────────────────────
@@ -1363,7 +1649,7 @@ export const DataProvider = ({ children }) => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId || r.id_raw === reqId);
     const rawId = target?.id_raw ?? target?.id ?? reqId;
     setRequisitions(prev => prev.map(r => (r.id === reqId || r.controlNo === reqId)
-      ? { ...r, controlNo: clean, officialTrackingNo: clean, timeline: [...(r.timeline || []), { status: 'Tracking Updated', timestamp: new Date().toLocaleString(), actor: 'PDAS Admin', note: `Tracking number set to ${clean}.` }] }
+      ? { ...r, controlNo: clean, officialTrackingNo: clean, timeline: [...(r.timeline || []), { status: 'Tracking Updated', timestamp: new Date().toLocaleString(), actor: 'PDAS Director', note: `Tracking number set to ${clean}.` }] }
       : r));
     apiUpdateJobRequestTrackingNo(rawId, clean)
       .then(() => refreshRequisitions())
@@ -1558,7 +1844,7 @@ export const DataProvider = ({ children }) => {
     
     // Urgent emergency requests bypass the supervisor endorsement chain entirely:
     // they route straight to Admin (Pending) for immediate dispatch.
-    // Campus Admin filings self-endorse and auto-approve immediately.
+    // Campus Administrator filings self-endorse and auto-approve immediately.
     const isCampusAdminFiling = !isDraft && currentUser?.role === 'campus_admin';
     const initialStatus = isDraft
       ? 'Draft'
@@ -1578,12 +1864,6 @@ export const DataProvider = ({ children }) => {
       urgentPendingStandardForm: false,
       urgentDeadline: null,
       immediateSupervisor: newReq.immediateSupervisor || '',
-      requesterId: currentUser?.id ?? newReq.requesterId ?? null,
-      requester_id: currentUser?.id ?? newReq.requester_id ?? null,
-      requesterEmail: currentUser?.email || newReq.requesterEmail || '',
-      requester_email: currentUser?.email || newReq.requester_email || '',
-      requestedBy: newReq.requestedBy || currentUser?.name || 'Requester',
-      idNumber: currentUser?.idNumber || newReq.idNumber || '',
       requesterApproved: !isDraft,
       requesterApprovedAt: isDraft ? null : new Date().toISOString(),
       supervisorApproved: isCampusAdminFiling ? true : false,
@@ -1633,7 +1913,13 @@ export const DataProvider = ({ children }) => {
               : 'Job Request submitted and electronically signed.'
         }
       ],
-      ...newReq
+      ...newReq,
+      requesterId: currentUser?.id ?? newReq.requesterId ?? null,
+      requester_id: currentUser?.id ?? newReq.requester_id ?? null,
+      requesterEmail: currentUser?.email || newReq.requesterEmail || '',
+      requester_email: currentUser?.email || newReq.requester_email || '',
+      requestedBy: newReq.requestedBy || currentUser?.name || 'Requester',
+      idNumber: currentUser?.idNumber || newReq.idNumber || '',
     };
 
     const payload = {
@@ -1647,6 +1933,7 @@ export const DataProvider = ({ children }) => {
       requestType: newReq.requestType || (isUrgent ? 'Urgent Request' : 'Standard Request'),
       isStandardFormFilled: Boolean(newReq.isStandardFormFilled),
       immediateSupervisor: newReq.immediateSupervisor || null,
+      supervisorId: newReq.supervisorId ?? null,
       isDraft,
       // Without this the server stores location_id = NULL and every location
       // join in the app comes back empty.
@@ -1668,7 +1955,7 @@ export const DataProvider = ({ children }) => {
        faulted — holds it in the local outbox under an idempotency key, so the
        retry cannot produce a second ticket. A 4xx is neither queued nor
        reported as filed. */
-    const outcome = await submitOrQueue(payload);
+    const outcome = await submitOrQueue(payload, { ownerUserId: currentUser?.id ?? null });
 
     if (outcome.queued) {
       if (!outcome.stored) {
@@ -1697,6 +1984,7 @@ export const DataProvider = ({ children }) => {
       toast(`Already filed as ${res.ticketNo}.`, 'info');
     }
     if (res?.ticketNo) {
+      entry.id_raw = res.id ?? null;
       entry.id = res.ticketNo;
       entry.controlNo = res.ticketNo;
       entry.ticket_no = res.ticketNo;
@@ -1720,7 +2008,6 @@ export const DataProvider = ({ children }) => {
     const nextStatus = isApprove ? 'Under Review' : 'Returned';
 
     try {
-      const { apiSupervisorAction } = await import('../backend/api');
       const rawId = target?.id_raw || target?.id || reqId;
       await apiSupervisorAction(rawId, { action, remarks });
     } catch (e) {
@@ -1752,12 +2039,12 @@ export const DataProvider = ({ children }) => {
       return r;
     }));
 
-    toast(isApprove ? 'Approved by Immediate Supervisor and routed to PDAS Admin.' : 'Returned to requester with remarks.');
+    toast(isApprove ? 'Approved by Immediate Supervisor and routed to PDAS Director.' : 'Returned to requester with remarks.');
     refreshRequisitions();
     return true;
   };
 
-  /* Step 3 (3): System Administrator Action.
+  /* Step 3 (3): PDAS Director Action.
    *
    * Server-authoritative. This used to catch the API error, log a warning, apply
    * the new status to local state anyway, and toast success — so a rejected
@@ -1771,7 +2058,6 @@ export const DataProvider = ({ children }) => {
     if (!target) return false;
 
     try {
-      const { apiAdminAction } = await import('../backend/api');
       const rawId = target.id_raw || target.id || reqId;
       const result = await apiAdminAction(rawId, { action, remarks, fieldRemarks });
       await refreshRequisitions();
@@ -1791,7 +2077,7 @@ export const DataProvider = ({ children }) => {
     }
   };
 
-  /* Step 3 (4): Approver (Campus Administrator) Action.
+  /* Step 3 (4): Campus Administrator Action.
    *
    * Server-authoritative for the same reason as submitAdminAction: the local
    * status flip was applied even when the call failed, so a refused approval
@@ -1809,7 +2095,6 @@ export const DataProvider = ({ children }) => {
     if (!target) return false;
 
     try {
-      const { apiApproverAction } = await import('../backend/api');
       const rawId = target.id_raw || target.id || reqId;
       const result = await apiApproverAction(rawId, { action, remarks });
       await refreshRequisitions();
@@ -1851,7 +2136,7 @@ export const DataProvider = ({ children }) => {
    * They used to be built here and pushed into local arrays, so the audit trail
    * the approver saw was fabricated by the browser and vanished on refresh.
    * The official tracking number is NOT minted at this step: it is issued later,
-   * when the System Administrator assigns the work order — this version used to
+   * when the PDAS Director assigns the work order — this version used to
    * invent it client-side via generateNextTrackingNumber(). */
   const approveRequisition = async (reqId, remarks = 'Endorsed by PDAS') => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
@@ -1905,7 +2190,7 @@ export const DataProvider = ({ children }) => {
     }, ...prev]);
   };
 
-  const assignTechnician = async (reqId, technician, techId = null, scheduledDate = null) => {
+  const assignTechnician = async (reqId, technician, techId = null, scheduledDate = null, scheduledStartTime = null, scheduledEndTime = null) => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
     const ref = target?.controlNo || target?.ticket_no || reqId;
     if (!target) return false;
@@ -1922,12 +2207,13 @@ export const DataProvider = ({ children }) => {
     }
 
     try {
-      const { apiAssignTechnician } = await import('../backend/api');
       const rawId = target.id_raw || target.id || reqId;
       const result = await apiAssignTechnician(rawId, {
         assignedTo: resolvedId,
         assignedToName: resolvedName,
-        scheduledDate: scheduledDate || undefined
+        scheduledDate: scheduledDate || undefined,
+        scheduledStartTime: scheduledStartTime || undefined,
+        scheduledEndTime: scheduledEndTime || undefined
       });
       await refreshRequisitions();
       toast(
@@ -1943,6 +2229,66 @@ export const DataProvider = ({ children }) => {
     }
   };
 
+  const respondToAssignment = async (reqId, action, remarks = '') => {
+    const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
+    const ref = target?.controlNo || target?.ticket_no || reqId;
+    try {
+      const rawId = target?.id_raw || target?.id || reqId;
+      const result = await apiRespondToAssignment(rawId, {
+        action,
+        remarks: remarks || undefined,
+      });
+      await refreshRequisitions();
+      toast(
+        result?.message || (action === 'accept' ? `Accepted ${ref}.` : `Declined ${ref} and returned to the PDAS Director.`),
+        action === 'accept' ? 'success' : 'info'
+      );
+      return true;
+    } catch (e) {
+      toast(e.message || `Could not submit response for ${ref}.`, 'error');
+      return false;
+    }
+  };
+
+  const sendForVerification = async (reqId, verifierId, remarks = '') => {
+    const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
+    const ref = target?.controlNo || target?.ticket_no || reqId;
+    try {
+      const rawId = target?.id_raw || target?.id || reqId;
+      const resData = await apiSendForVerification(rawId, {
+        verifierId: Number(verifierId),
+        remarks: remarks || undefined,
+      });
+      await refreshRequisitions();
+      toast(resData?.message || `${ref} sent for on-site verification.`, 'success');
+      return true;
+    } catch (e) {
+      toast(e.message || `Could not send ${ref} for verification.`, 'error');
+      return false;
+    }
+  };
+
+  const verifyJobRequest = async (reqId, result, remarks = '') => {
+    const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
+    const ref = target?.controlNo || target?.ticket_no || reqId;
+    try {
+      const rawId = target?.id_raw || target?.id || reqId;
+      const resData = await apiVerifyJobRequest(rawId, {
+        result,
+        remarks: remarks || undefined,
+      });
+      await refreshRequisitions();
+      toast(
+        resData?.message || (result === 'verified' ? `${ref} verified as valid.` : `${ref} flagged not valid and placed On Hold.`),
+        result === 'verified' ? 'success' : 'info'
+      );
+      return true;
+    } catch (e) {
+      toast(e.message || `Could not verify ${ref}.`, 'error');
+      return false;
+    }
+  };
+
   // Complete Standard Form Details for Urgent Requests
   const completeStandardFormForUrgent = async (reqId, standardDetails) => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
@@ -1950,7 +2296,6 @@ export const DataProvider = ({ children }) => {
 
     const rawId = target?.id_raw || target?.id || reqId;
     try {
-      const { apiCompleteStandardForm } = await import('../backend/api');
       await apiCompleteStandardForm(rawId, {
         immediateSupervisor: standardDetails.immediateSupervisor || target.immediateSupervisor,
         description: standardDetails.description || target.description,
@@ -1998,7 +2343,7 @@ export const DataProvider = ({ children }) => {
               status: 'Follow-up Form Filed',
               timestamp: nowStr,
               actor: `${r.requestedBy} (${r.requesterRole || 'Requester'})`,
-              note: 'Official follow-up QF-PDAS-DC-01 form submitted. Routed to Admin for electronic approval (Supervisor and Approver notified for information only).'
+              note: 'Official follow-up QF-PDAS-DC-01 form submitted. Routed to the PDAS Director for electronic approval (Supervisor and Campus Administrator notified for information only).'
             }
           ]
         };
@@ -2006,17 +2351,16 @@ export const DataProvider = ({ children }) => {
       return r;
     }));
 
-    toast('Follow-up form submitted and routed to Admin for electronic approval.');
+    toast('Follow-up form submitted and routed to the PDAS Director for electronic approval.');
     refreshRequisitions();
   };
 
-  // Electronic approval of follow-up form by PDAS Admin
+  // Electronic approval of follow-up form by PDAS Director
   const approveFollowUpForm = async (reqId, remarks = 'Follow-up form electronically signed') => {
     const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
     const rawId = target?.id_raw || target?.id || reqId;
 
     try {
-      const { apiApproveFollowUpForm } = await import('../backend/api');
       await apiApproveFollowUpForm(rawId, { remarks });
     } catch (e) {
       toast(e.message || 'Could not approve follow-up form.', 'error');
@@ -2038,7 +2382,7 @@ export const DataProvider = ({ children }) => {
             {
               status: 'Follow-up Form Approved',
               timestamp: nowStr,
-              actor: 'PDAS Administrator',
+              actor: 'PDAS Director',
               note: `Follow-up form electronically signed: ${remarks}`
             }
           ]
@@ -2071,8 +2415,8 @@ export const DataProvider = ({ children }) => {
               status: 'Action Taken Updated',
               timestamp: nowStr,
               actor: currentUser?.name
-                ? `${currentUser.name} (${currentUser.role || 'PDAS Admin'})`
-                : 'PDAS Admin',
+                ? `${currentUser.name} (${currentUser.role || 'PDAS Director'})`
+                : 'PDAS Director',
               note: 'Official Action Taken section updated on QF-PDAS-DC-01 form.'
             }
           ]
@@ -2095,7 +2439,7 @@ export const DataProvider = ({ children }) => {
   };
 
   // Update Final Action (Campus Administrator)
-  /* Final Approver decision: Pending Final Approval → Approved or Rejected.
+  /* Campus Administrator decision: Pending Final Approval → Approved or Rejected.
    *
    * Server-authoritative now. This used to set the status and build the
    * timeline, the approval-history row and the notification in the browser, and
@@ -2105,7 +2449,7 @@ export const DataProvider = ({ children }) => {
    * granted!" and vanished on the next read. The server now records the decision
    * and notifies PDAS inside its own transaction, so the request returns to the
    * admin's assignment queue for real. The control number is NOT minted here: it
-   * is issued from tracking_sequences when the System Administrator assigns the
+   * is issued from tracking_sequences when the PDAS Director assigns the
    * work order, i.e. after this final approval.
    *
    * Returns { ok, trackingNo } rather than a bare tracking number. The old
@@ -2125,7 +2469,6 @@ export const DataProvider = ({ children }) => {
 
     const action = finalStatus === 'Approved' ? 'approve' : 'reject';
     try {
-      const { apiApproverAction } = await import('../backend/api');
       const rawId = target.id_raw || target.id || reqId;
       const result = await apiApproverAction(rawId, { action, remarks });
       await refreshRequisitions();
@@ -2153,7 +2496,6 @@ export const DataProvider = ({ children }) => {
       return false;
     }
     try {
-      const { apiUpdateJobRequestStatus } = await import('../backend/api');
       const res = await apiUpdateJobRequestStatus(target.id ?? reqId, {
         status: newStatus,
         remarks: notes || `Status updated to ${newStatus}.`,
@@ -2238,7 +2580,6 @@ export const DataProvider = ({ children }) => {
 
     // Always persist to the server first — no optimistic update.
     try {
-      const { apiFlagReplacement } = await import('../backend/api');
       // Use raw DB integer id so WHERE id=? works reliably.
       await apiFlagReplacement(target.id_raw ?? target.id ?? reqId, {
         reason: flagData.reason,
@@ -2322,9 +2663,9 @@ export const DataProvider = ({ children }) => {
   const raiseMaintenanceFlag = (reqId, flagData) =>
     raiseReplacementFlag(reqId, flagData);
 
-  /* Confirming the wet-ink hardcopy is the System Administrator's attestation
+  /* Confirming the wet-ink hardcopy is the PDAS Director's attestation
      that the signed QF-PDAS-DC-01 is on file. It does NOT grant final approval:
-     it hands the request to the Approver, who is the only officer that may
+     it hands the request to the Campus Administrator, who is the only officer that may
      write 'Approved'. Sending it straight to 'Approved' skipped that level
      entirely — and the generic endpoint sets no approval flags, so nothing on
      the server noticed. */
@@ -2345,7 +2686,6 @@ export const DataProvider = ({ children }) => {
         scanRef: scanUrl || '',
       });
       if (target.status !== 'Pending Final Approval') {
-        const { apiUpdateJobRequestStatus } = await import('../backend/api');
         await apiUpdateJobRequestStatus(target.id ?? reqId, {
           status: 'Pending Final Approval',
           remarks
@@ -2365,7 +2705,7 @@ export const DataProvider = ({ children }) => {
      set isArchived in client state and toast success without ever calling
      PUT /job-requests/:id/archive, so an archived ticket was still in the live
      queue for every other user and came back on the next refresh. */
-  const archiveRequisition = async (reqId) => {
+  const archiveRequisition = async (reqId, { skipUndo = false, silent = false } = {}) => {
     const target = requisitions.find(r =>
       r.id === reqId ||
       r.controlNo === reqId ||
@@ -2374,28 +2714,35 @@ export const DataProvider = ({ children }) => {
       r.ticket_no === reqId ||
       r.officialTrackingNo === reqId
     );
-    if (!target) {
-      toast(`Request ${reqId} was not found.`, 'error');
-      return false;
-    }
-    const resolvedId = target.id_raw ?? target.id ?? reqId;
+    const resolvedId = target?.id_raw ?? target?.id ?? reqId;
+    const label = target?.controlNo || target?.ticket_no || reqId;
     try {
-      const { apiArchiveJobRequest } = await import('../backend/api');
       const res = await apiArchiveJobRequest(resolvedId);
       await refreshRequisitions();
-      toast(res?.message || `Request ${target.controlNo || reqId} archived.`, 'info');
+      if (!silent) {
+        toast(
+          res?.message || `${label} moved to archive.`,
+          'info',
+          skipUndo
+            ? {}
+            : {
+                actionLabel: 'Undo',
+                onAction: () => unarchiveRequisition(resolvedId, { skipUndo: true, label }),
+              }
+        );
+      }
       return true;
     } catch (err) {
       if (err?.status === 404 || /not found/i.test(err?.message || '')) {
-        setRequisitions(prev => prev.filter(r => r.id !== (target.id ?? reqId) && r.controlNo !== (target.controlNo ?? reqId)));
+        setRequisitions(prev => prev.filter(r => r.id !== (target?.id ?? reqId) && r.controlNo !== (target?.controlNo ?? reqId)));
         await refreshRequisitions();
       }
-      toast(`Could not archive ${target.controlNo || reqId}: ${err?.message || 'rejected by the server.'}`, 'error');
+      toast(`Could not archive ${label}: ${err?.message || 'rejected by the server.'}`, 'error');
       return false;
     }
   };
 
-  const unarchiveRequisition = async (reqId) => {
+  const unarchiveRequisition = async (reqId, { skipUndo = false, silent = false, label: explicitLabel = null } = {}) => {
     const target = requisitions.find(r =>
       r.id === reqId ||
       r.controlNo === reqId ||
@@ -2404,23 +2751,30 @@ export const DataProvider = ({ children }) => {
       r.ticket_no === reqId ||
       r.officialTrackingNo === reqId
     );
-    if (!target) {
-      toast(`Request ${reqId} was not found.`, 'error');
-      return false;
-    }
-    const resolvedId = target.id_raw ?? target.id ?? reqId;
+    const resolvedId = target?.id_raw ?? target?.id ?? reqId;
+    const label = explicitLabel || target?.controlNo || target?.ticket_no || reqId;
     try {
-      const { apiUnarchiveJobRequest } = await import('../backend/api');
       const res = await apiUnarchiveJobRequest(resolvedId);
       await refreshRequisitions();
-      toast(res?.message || `Request ${target.controlNo || reqId} restored from archive.`, 'info');
+      if (!silent) {
+        toast(
+          res?.message || `Request ${label} restored from archive.`,
+          'success',
+          skipUndo
+            ? {}
+            : {
+                actionLabel: 'Undo',
+                onAction: () => archiveRequisition(resolvedId, { skipUndo: true }),
+              }
+        );
+      }
       return true;
     } catch (err) {
       if (err?.status === 404 || /not found/i.test(err?.message || '')) {
-        setRequisitions(prev => prev.filter(r => r.id !== (target.id ?? reqId) && r.controlNo !== (target.controlNo ?? reqId)));
+        setRequisitions(prev => prev.filter(r => r.id !== (target?.id ?? reqId) && r.controlNo !== (target?.controlNo ?? reqId)));
         await refreshRequisitions();
       }
-      toast(`Could not restore ${target.controlNo || reqId}: ${err?.message || 'rejected by the server.'}`, 'error');
+      toast(`Could not restore ${label}: ${err?.message || 'rejected by the server.'}`, 'error');
       return false;
     }
   };
@@ -2513,9 +2867,9 @@ export const DataProvider = ({ children }) => {
       csmData: evalData.csmData || evalData
     };
 
+    let created = null;
     try {
-      const { apiSubmitEvaluation } = await import('../backend/api');
-      await apiSubmitEvaluation({
+      created = await apiSubmitEvaluation({
         jobRequestId: (target.id_raw || target.id) ?? reqId,
         functionalSuitability: fs,
         usability: us,
@@ -2548,9 +2902,56 @@ export const DataProvider = ({ children }) => {
       return null;
     }
 
-    setEvaluations(prev => [evalEntry, ...prev]);
-    toast(`Client satisfaction feedback submitted for request ${target?.controlNo || reqId}. Thank you!`);
-    return evalEntry;
+    const generatedDocCode = created?.docCode || created?.csm_doc_code || '';
+    const generatedDepartmentCode =
+      created?.departmentCode ||
+      parseCsmUnitCodeFromDocCode(generatedDocCode) ||
+      resolveCsmUnitCode(target?.department || currentUser?.department || target?.office || currentUser?.office || '');
+    const savedEntry = {
+      ...evalEntry,
+      backendId: created?.id ?? evalEntry.backendId,
+      docCode: generatedDocCode,
+      departmentCode: generatedDepartmentCode,
+      requesterDepartment: target?.department || currentUser?.department || target?.office || currentUser?.office || '',
+      csmData: { ...(evalEntry.csmData || {}), docCode: generatedDocCode, departmentCode: generatedDepartmentCode }
+    };
+
+    setEvaluations(prev => [savedEntry, ...prev]);
+    toast(
+      generatedDocCode
+        ? `Client satisfaction feedback submitted (${generatedDocCode}) for request ${target?.controlNo || reqId}. Thank you!`
+        : `Client satisfaction feedback submitted for request ${target?.controlNo || reqId}. Thank you!`
+    );
+    return savedEntry;
+  };
+
+  const returnFlaggedToMaintenance = async (reqId, remarks = '') => {
+    const target = requisitions.find(r => r.id === reqId || r.controlNo === reqId);
+    const dbId = target ? (target.id_raw ?? target.id) : reqId;
+    try {
+      await apiReturnFlaggedToMaintenance(dbId, remarks);
+      setRequisitions(prev =>
+        prev.map(r => {
+          if (r.id === reqId || r.controlNo === reqId) {
+            return {
+              ...r,
+              status: 'Ongoing',
+              replacementFlag: { ...r.replacementFlag, isFlagged: false, disposition: null },
+              maintenanceFlag: r.maintenanceFlag?.type === 'Cannot Complete'
+                ? { ...r.maintenanceFlag, type: null }
+                : r.maintenanceFlag,
+            };
+          }
+          return r;
+        })
+      );
+      refreshRequisitions?.().catch(() => {});
+      return { ok: true };
+    } catch (err) {
+      const msg = err?.message || 'Could not return request to Maintenance.';
+      toast?.(msg, 'error');
+      return { ok: false, error: msg };
+    }
   };
 
   const updateProcurementStatus = async (reqId, procurementStatus) => {
@@ -2562,7 +2963,6 @@ export const DataProvider = ({ children }) => {
 
     if (target) {
       try {
-        const { apiUpdateProcurementStatus } = await import('../backend/api');
         await apiUpdateProcurementStatus(dbId, procurementStatus);
       } catch (err) {
         toast?.(`Failed to save procurement status: ${err?.message || 'Unknown error'}`, 'error');
@@ -2626,8 +3026,10 @@ export const DataProvider = ({ children }) => {
           prev.map(ev => (ev.id === newEvent.id ? { ...ev, serverId: created.id } : ev))
         );
       }
-    } catch {
-      // Keep local state if backend is offline
+    } catch (err) {
+      toast?.(`Could not save preventive schedule: ${err?.message || 'request failed.'}`, 'error');
+      setCalendarEvents(prev => prev.filter(ev => ev.id !== newEvent.id));
+      throw err;
     }
 
     setNotifications(prev => [
@@ -2643,9 +3045,26 @@ export const DataProvider = ({ children }) => {
     ]);
   };
 
+  const extractScheduleId = (eventOrId, patch) => {
+    if (patch?.serverId) return patch.serverId;
+    if (eventOrId && typeof eventOrId === 'object') {
+      if (eventOrId.serverId) return eventOrId.serverId;
+      eventOrId = eventOrId.id;
+    }
+    if (typeof eventOrId === 'number') return eventOrId;
+    if (typeof eventOrId === 'string') {
+      if (eventOrId.startsWith('PMS-')) {
+        const parsed = parseInt(eventOrId.replace('PMS-', ''), 10);
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+      if (/^\d+$/.test(eventOrId)) return parseInt(eventOrId, 10);
+    }
+    return null;
+  };
+
   /* Mark a schedule as completed with optional remarks and photo. */
   const completeCalendarEvent = async (event, { remarks, photoUrl, photoName } = {}) => {
-    const sId = event?.serverId || (typeof event?.id === 'string' && event.id.startsWith('PMS-') ? parseInt(event.id.replace('PMS-', ''), 10) : (typeof event?.id === 'number' ? event.id : null));
+    const sId = extractScheduleId(event);
     if (sId) {
       await apiCompletePreventiveSchedule(sId, { remarks, photoUrl, photoName });
     }
@@ -2669,35 +3088,57 @@ export const DataProvider = ({ children }) => {
      and only then dropped locally, so a failed delete surfaces as an error
      instead of a schedule that vanishes here and reappears on the next read. */
   const removeCalendarEvent = async (event) => {
-    if (event?.serverId) {
-      await apiDeletePreventiveSchedule(event.serverId);
+    const sId = extractScheduleId(event);
+    if (sId) {
+      await apiDeletePreventiveSchedule(sId);
     }
     setCalendarEvents(prev => prev.filter(ev => ev.id !== event.id));
   };
 
   /* Reschedule or reassign a preventive maintenance event. */
   const updateCalendarEvent = async (id, patch) => {
-    const serverId = patch?.serverId || id;
-    if (serverId && typeof serverId === 'number') {
+    const serverId = extractScheduleId(id, patch);
+    if (serverId) {
       try {
         await apiUpdatePreventiveSchedule(serverId, patch);
-      } catch {
-        // Fall back to local update
+      } catch (err) {
+        toast?.(`Could not update preventive schedule: ${err?.message || 'request failed.'}`, 'error');
+        throw err;
       }
     }
     setCalendarEvents(prev =>
-      prev.map(ev => (ev.id === id || ev.serverId === serverId ? { ...ev, ...patch } : ev))
+      prev.map(ev => (ev.id === id || (serverId && ev.serverId === serverId) || (serverId && ev.id === `PMS-${serverId}`) ? { ...ev, ...patch } : ev))
     );
   };
 
-  const toggleUserStatus = async (userId) => {
+  const toggleUserStatus = async (userId, { skipUndo = false } = {}) => {
     const target = users.find(u => u.id === userId);
     if (!target) return;
     const isCurrentlyActive = String(target.status || '').toLowerCase() === 'active';
+    const previousStatus = isCurrentlyActive ? 'Active' : 'Inactive';
     const newStatus = isCurrentlyActive ? 'Inactive' : 'Active';
+    const displayName = target.name || target.email || `User #${userId}`;
     try {
       await apiSetUserStatus(userId, newStatus);
       await refreshUserData();
+      toast(
+        `${displayName} ${newStatus === 'Active' ? 'activated' : 'deactivated'}.`,
+        'info',
+        skipUndo
+          ? {}
+          : {
+              actionLabel: 'Undo',
+              onAction: async () => {
+                try {
+                  await apiSetUserStatus(userId, previousStatus);
+                  await refreshUserData();
+                  toast(`${displayName} restored to ${previousStatus.toLowerCase()}.`, 'success');
+                } catch (undoErr) {
+                  toast(undoErr?.message || 'Could not undo account status change.', 'error');
+                }
+              },
+            }
+      );
     } catch (err) {
       setUserDataError(err.message || 'Failed to update user status.');
       throw err;
@@ -2716,13 +3157,31 @@ export const DataProvider = ({ children }) => {
 
   const removeUser = async (userId) => {
     const target = users.find(user => user.id === userId);
-    if (!target || target.role === 'Admin' || target.userType === 'Admin') return false;
+    const roleLower = String(target?.role || target?.userType || '').toLowerCase();
+    if (!target || roleLower === 'superadmin' || roleLower === 'super_admin' || (currentUser?.id != null && Number(target.id) === Number(currentUser.id))) {
+      return false;
+    }
+    const displayName = target.name || target.email || `User #${userId}`;
     try {
       await apiRemoveUser(userId);
       await refreshUserData();
+      toast(`${displayName} archived (deactivated).`, 'info', {
+        actionLabel: 'Undo',
+        onAction: async () => {
+          try {
+            await apiSetUserStatus(userId, 'Active');
+            await refreshUserData();
+            toast(`${displayName} restored to active.`, 'success');
+          } catch (undoErr) {
+            toast(undoErr?.message || 'Could not undo account archive.', 'error');
+          }
+        },
+      });
       return true;
     } catch (err) {
-      setUserDataError(err.message || 'Failed to remove user.');
+      const msg = err?.message || 'Failed to archive user.';
+      setUserDataError(msg);
+      toast(msg, 'error');
       return false;
     }
   };
@@ -2738,35 +3197,76 @@ export const DataProvider = ({ children }) => {
     }, ...prev]);
   };
 
-  const sendMessage = (threadId, text, senderName = 'PDAS Director') => {
+  const sendMessage = async (threadId, text, senderName = 'PDAS Director') => {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return false;
+    const target = messages.find(m => m.id === threadId);
+    if (!target) return false;
+
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    setMessages(prev =>
-      prev.map(m => {
-        if (m.id === threadId) {
+    const optimisticKey = `opt_${Date.now()}`;
+    const optimisticMsg = {
+      _optimisticKey: optimisticKey,
+      senderId: currentUser?.id,
+      sender: senderName,
+      senderRole: currentUser?.role || '',
+      text: cleanText,
+      time
+    };
+
+    setMessages(prev => {
+      const updated = prev.map(m => (
+        m.id === threadId
+          ? {
+              ...m,
+              unread: false,
+              lastSenderId: currentUser?.id,
+              preview: cleanText,
+              time: 'Just now',
+              thread: [...m.thread, optimisticMsg]
+            }
+          : m
+      ));
+      const active = updated.find(m => m.id === threadId);
+      return active ? [active, ...updated.filter(m => m.id !== threadId)] : updated;
+    });
+
+    if (target.backendId) {
+      try {
+        const res = await apiReplyMessage(target.backendId, cleanText);
+        setMessages(prev => prev.map(m => {
+          if (m.id !== threadId) return m;
           return {
             ...m,
-            unread: false,
-            preview: text,
-            time: 'Just now',
-            thread: [...m.thread, { sender: senderName, text, time }]
+            thread: m.thread.map(item => (
+              item._optimisticKey === optimisticKey
+                ? { ...item, _optimisticKey: undefined, replyId: res?.id, senderId: res?.sender_id ?? currentUser?.id }
+                : item
+            ))
           };
-        }
-        return m;
-      })
-    );
-    const target = messages.find(m => m.id === threadId);
-    if (target?.backendId) {
-      apiReplyMessage(target.backendId, text).catch(err => {
-        console.warn('Failed to send backend message reply:', err);
-      });
+        }));
+        playSound('sent');
+        return true;
+      } catch (err) {
+        // Roll back optimistic reply on server failure
+        setMessages(prev => prev.map(m => {
+          if (m.id !== threadId) return m;
+          const reverted = m.thread.filter(item => item._optimisticKey !== optimisticKey);
+          const last = reverted[reverted.length - 1];
+          return { ...m, thread: reverted, preview: last?.text || m.preview };
+        }));
+        toast(`Could not send reply: ${err?.message || 'request failed.'}`, 'error');
+        return false;
+      }
     }
+    return true;
   };
 
   const markThreadRead = (threadId) => {
+    const target = messages.find(m => m.id === threadId);
     setMessages(prev =>
       prev.map(m => (m.id === threadId ? { ...m, unread: false } : m))
     );
-    const target = messages.find(m => m.id === threadId);
     if (target?.backendId) {
       apiMarkMessageRead(target.backendId).catch(err => {
         console.warn('Failed to mark message read on backend:', err);
@@ -2774,27 +3274,80 @@ export const DataProvider = ({ children }) => {
     }
   };
 
-  const editMessage = (threadId, msgIndex, newText) => {
+  const editMessage = async (threadId, msgIndex, newText) => {
+    const cleanText = String(newText || '').trim();
+    if (!cleanText) return false;
+    const target = messages.find(m => m.id === threadId);
+    const item = target?.thread?.[msgIndex];
+    if (!target || !item) return false;
+
+    const previousMessages = messages;
     setMessages(prev =>
       prev.map(m => {
         if (m.id !== threadId) return m;
         const updatedThread = m.thread.map((msg, i) =>
-          i === msgIndex ? { ...msg, text: newText, edited: true } : msg
+          i === msgIndex ? { ...msg, text: cleanText, edited: true } : msg
         );
-        return { ...m, thread: updatedThread, preview: msgIndex === m.thread.length - 1 ? newText : m.preview };
+        return { ...m, thread: updatedThread, preview: msgIndex === m.thread.length - 1 ? cleanText : m.preview };
       })
     );
+
+    if (target.backendId) {
+      try {
+        if (item.isRoot || msgIndex === 0) {
+          await apiEditMessage(target.backendId, cleanText);
+        } else if (item.replyId) {
+          await apiEditReply(target.backendId, item.replyId, cleanText);
+        }
+        toast('Message updated.', 'success');
+        return true;
+      } catch (err) {
+        setMessages(previousMessages);
+        toast(`Could not edit message: ${err?.message || 'request failed.'}`, 'error');
+        return false;
+      }
+    }
+    return true;
   };
 
-  const deleteMessage = (threadId, msgIndex) => {
-    setMessages(prev =>
-      prev.map(m => {
-        if (m.id !== threadId) return m;
-        const updatedThread = m.thread.filter((_, i) => i !== msgIndex);
-        const lastMsg = updatedThread[updatedThread.length - 1];
-        return { ...m, thread: updatedThread, preview: lastMsg?.text || '' };
-      })
-    );
+  const deleteMessage = async (threadId, msgIndex) => {
+    const target = messages.find(m => m.id === threadId);
+    const item = target?.thread?.[msgIndex];
+    if (!target || !item) return false;
+
+    const isRootMsg = Boolean(item.isRoot || msgIndex === 0);
+    const previousMessages = messages;
+
+    if (isRootMsg) {
+      setMessages(prev => prev.filter(m => m.id !== threadId));
+    } else {
+      setMessages(prev =>
+        prev.map(m => {
+          if (m.id !== threadId) return m;
+          const updatedThread = m.thread.filter((_, i) => i !== msgIndex);
+          const lastMsg = updatedThread[updatedThread.length - 1];
+          return { ...m, thread: updatedThread, preview: lastMsg?.text || '' };
+        })
+      );
+    }
+
+    if (target.backendId) {
+      try {
+        if (isRootMsg) {
+          await apiDeleteMessage(target.backendId);
+          toast('Conversation deleted.', 'info');
+        } else if (item.replyId) {
+          await apiDeleteReply(target.backendId, item.replyId);
+          toast('Reply deleted.', 'info');
+        }
+        return true;
+      } catch (err) {
+        setMessages(previousMessages);
+        toast(`Could not delete message: ${err?.message || 'request failed.'}`, 'error');
+        return false;
+      }
+    }
+    return true;
   };
 
   const createMessageThread = async ({
@@ -2811,42 +3364,55 @@ export const DataProvider = ({ children }) => {
     backendId = null
   }) => {
     let serverId = backendId;
+    let serverData = null;
     if (!serverId && currentUser) {
       try {
-        const { apiSendMessage } = await import('../backend/api');
-        const res = await apiSendMessage({
-          recipientId: recipientId || null,
+        serverData = await apiSendMessage({
+          recipientId,
           subject: subject || 'Direct Message',
-          body: initialMessage || ''
+          body: initialMessage || '',
+          controlNo: controlNo || null
         });
-        if (res?.id) serverId = res.id;
+        if (serverData?.id) serverId = serverData.id;
       } catch (err) {
-        console.warn('Backend message thread creation error:', err.message);
+        toast(`Could not send message: ${err?.message || 'request failed.'}`, 'error');
+        throw err;
       }
     }
 
+    const counterpartName = serverData?.recipient_name || recipient || 'Recipient';
     const newThread = {
       id: serverId ? `db_msg_${serverId}` : `msg_${Date.now()}`,
       backendId: serverId,
+      senderId: currentUser?.id,
       recipientId,
-      sender: recipient,
+      lastSenderId: currentUser?.id,
+      sender: counterpartName,
+      counterpart: counterpartName,
       contactName,
       contactEmail,
       role: role || 'Participant',
-      controlNo: controlNo || 'GENERAL-INQ',
+      controlNo: serverData?.control_no || controlNo || (serverId ? `MSG-${String(serverId).padStart(4, '0')}` : 'GENERAL-INQ'),
       subject: subject || 'General Maintenance Inquiry',
       time: 'Just now',
       unread,
       preview: initialMessage,
       thread: [
         {
+          isRoot: true,
+          messageId: serverId,
+          senderId: currentUser?.id,
           sender: senderName,
+          senderRole: currentUser?.role || '',
           text: initialMessage,
+          edited: false,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]
     };
-    setMessages(prev => [newThread, ...prev]);
+    setMessages(prev => [newThread, ...prev.filter(m => m.id !== newThread.id)]);
+    playSound('sent');
+    toast('Message sent.', 'success');
     return newThread;
   };
 
@@ -2856,17 +3422,12 @@ export const DataProvider = ({ children }) => {
     const cleanMessage = String(message || '').trim();
     const cleanSubject = (subject && String(subject).trim()) || `Public Inquiry: ${cleanName}`;
 
-    let backendResult = null;
-    try {
-      backendResult = await apiSendContactMessage({
-        name: cleanName,
-        email: cleanEmail,
-        message: cleanMessage,
-        subject: cleanSubject
-      });
-    } catch (err) {
-      console.warn('Backend contact delivery failed (fallback to local state):', err);
-    }
+    const backendResult = await apiSendContactMessage({
+      name: cleanName,
+      email: cleanEmail,
+      message: cleanMessage,
+      subject: cleanSubject
+    });
 
     const newThread = createMessageThread({
       subject: cleanSubject,
@@ -2891,14 +3452,18 @@ export const DataProvider = ({ children }) => {
   // looked fully populated. Each now mirrors to the API; if the call fails the
   // local change still stands, so the page keeps working offline.
   const addCampusLocation = (newLoc) => {
-    const id = `loc-${Date.now()}`;
+    const id = `loc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const building = newLoc.building?.trim() || 'General Building';
+    const bldgShort = newLoc.bldgShort?.trim() || building.split(/\s+/)[0] || 'BLDG';
+    const description = String(newLoc.description ?? newLoc.office ?? '').trim();
     const formatted = {
       id,
-      building: newLoc.building?.trim() || 'General Building',
-      bldgShort: newLoc.bldgShort?.trim() || (newLoc.building ? newLoc.building.split(' ')[0] : 'BLDG'),
+      building,
+      bldgShort,
       floor: newLoc.floor?.trim() || 'Ground Floor',
       room: newLoc.room?.trim() || 'Assigned Room',
-      qrCodeRef: newLoc.qrCodeRef?.trim() || `ISATU-${(newLoc.bldgShort || 'BLDG').toUpperCase().replace(/[^A-Z0-9]/g, '')}-${Date.now().toString().slice(-4)}`
+      description,
+      qrCodeRef: newLoc.qrCodeRef?.trim() || `ISATU-${bldgShort.toUpperCase().replace(/[^A-Z0-9]/g, '')}-${Date.now().toString().slice(-4)}`
     };
     setCampusLocations(prev => [formatted, ...prev]);
     apiAddCampusLocation(formatted)
@@ -2910,7 +3475,9 @@ export const DataProvider = ({ children }) => {
         // only in this browser.
         setCampusLocations(prev => prev.map(loc => (loc.id === formatted.id ? { ...loc, id: serverId } : loc)));
       })
-      .catch(() => { /* offline or duplicate tag — the local row stays */ });
+      .catch((err) => {
+        if (err?.message) toast(err.message, 'error');
+      });
     setNotifications(prev => [{
       id: `notif-${Date.now()}`,
       title: 'Facility Asset / Room Registered',
@@ -2932,18 +3499,32 @@ export const DataProvider = ({ children }) => {
 
   const updateCampusLocation = (idOrQr, updatedLoc) => {
     const serverId = serverLocationIdFor(idOrQr);
+    const hasDesc = updatedLoc.description !== undefined || updatedLoc.office !== undefined;
+    const normalizedDesc = hasDesc
+      ? String(updatedLoc.description ?? updatedLoc.office ?? '').trim()
+      : undefined;
+    const payload = {
+      ...updatedLoc,
+      ...(hasDesc ? { description: normalizedDesc } : {}),
+    };
     if (serverId) {
-      apiUpdateCampusLocation(serverId, updatedLoc).catch(() => { /* offline */ });
+      apiUpdateCampusLocation(serverId, payload).catch((err) => {
+        if (err?.message) toast(err.message, 'error');
+      });
     }
     setCampusLocations(prev => prev.map(loc => {
       if (loc.id === idOrQr || loc.qrCodeRef === idOrQr) {
+        const nextBuilding = updatedLoc.building !== undefined ? updatedLoc.building.trim() : loc.building;
         return {
           ...loc,
-          ...updatedLoc,
-          building: updatedLoc.building !== undefined ? updatedLoc.building.trim() : loc.building,
-          bldgShort: updatedLoc.bldgShort !== undefined ? updatedLoc.bldgShort.trim() : loc.bldgShort,
+          ...payload,
+          building: nextBuilding,
+          bldgShort: updatedLoc.bldgShort !== undefined
+            ? updatedLoc.bldgShort.trim()
+            : (nextBuilding ? nextBuilding.split(/\s+/)[0] : loc.bldgShort),
           floor: updatedLoc.floor !== undefined ? updatedLoc.floor.trim() : loc.floor,
           room: updatedLoc.room !== undefined ? updatedLoc.room.trim() : loc.room,
+          description: hasDesc ? normalizedDesc : loc.description,
           qrCodeRef: updatedLoc.qrCodeRef !== undefined ? updatedLoc.qrCodeRef.trim() : loc.qrCodeRef
         };
       }
@@ -2956,7 +3537,9 @@ export const DataProvider = ({ children }) => {
     if (serverId) {
       // Without this the row vanished from the page and came straight back on
       // the next reload, because the server copy had never been touched.
-      apiDeleteCampusLocation(serverId).catch(() => { /* offline */ });
+      apiDeleteCampusLocation(serverId).catch((err) => {
+        if (err?.message) toast(err.message, 'error');
+      });
     }
     setCampusLocations(prev => prev.filter(loc => loc.id !== idOrQr && loc.qrCodeRef !== idOrQr));
   };
@@ -2973,8 +3556,11 @@ export const DataProvider = ({ children }) => {
     localStorage.setItem('fixit_pdas_campus_locations_v5', JSON.stringify(INITIAL_CAMPUS_LOCATIONS));
   };
 
-  // KPI Calculations
-  const activeRequisitions = requisitions.filter(r => !r.isArchived);
+  // KPI Calculations (memoized so unrelated state ticks do not recompute derived aggregates)
+  const activeRequisitions = React.useMemo(
+    () => requisitions.filter(r => !r.isArchived),
+    [requisitions]
+  );
   /* The all-requests figure is the server's count of everything on file, not
      the length of the page that happens to be loaded. The per-status figures
      below are still derived from the loaded rows, which is why they are capped
@@ -3001,18 +3587,27 @@ export const DataProvider = ({ children }) => {
   const completedRepairs = statusCountsLoaded
     ? countOf('Completed')
     : activeRequisitions.filter(r => r.status === 'Completed').length;
-  const unreadMessagesCount = messages.filter(m => m.unread).length;
+  const unreadMessagesCount = React.useMemo(() => messages.filter(m => m.unread).length, [messages]);
   const pendingRegistrationsCount = pendingRegistrations.length;
-  const replacementFlaggedCount = activeRequisitions.filter(r => r.replacementFlag && r.replacementFlag.isFlagged).length;
-  const monthlyRequestTotals = requisitions.reduce((totals, request) => {
-    const month = request.date?.slice(0, 7);
-    if (month) totals[month] = (totals[month] || 0) + 1;
-    return totals;
-  }, {});
+  const replacementFlaggedCount = React.useMemo(
+    () => activeRequisitions.filter(r => r.replacementFlag && r.replacementFlag.isFlagged).length,
+    [activeRequisitions]
+  );
+  const monthlyRequestTotals = React.useMemo(
+    () => requisitions.reduce((totals, request) => {
+      const month = request.date?.slice(0, 7);
+      if (month) totals[month] = (totals[month] || 0) + 1;
+      return totals;
+    }, {}),
+    [requisitions]
+  );
   // Pending evaluations: completed tickets that have no evaluation submitted yet
-  const pendingEvaluations = requisitions.filter(r =>
-    r.status === 'Completed' &&
-    !evaluations.some(e => e.reqId === r.id || e.controlNo === r.controlNo)
+  const pendingEvaluations = React.useMemo(
+    () => requisitions.filter(r =>
+      r.status === 'Completed' &&
+      !evaluations.some(e => e.reqId === r.id || e.controlNo === r.controlNo)
+    ),
+    [requisitions, evaluations]
   );
 
   // Shared ticket search query — the navbar global search writes here and the
@@ -3044,6 +3639,13 @@ export const DataProvider = ({ children }) => {
         messageParticipants,
         offices,
         departments,
+        orgUnits,
+        isLoadingOrgUnits,
+        refreshOrgUnits,
+        createOrgUnit,
+        updateOrgUnit,
+        archiveOrgUnit,
+        restoreOrgUnit,
         campusLocations,
         pendingRegistrations,
         pendingRegistrationsCount,
@@ -3090,11 +3692,15 @@ export const DataProvider = ({ children }) => {
         rejectRequisition,
         confirmSignatures,
         assignTechnician,
+        respondToAssignment,
+        sendForVerification,
+        verifyJobRequest,
         updateRequisitionStatus,
         reviseRequisition,
         raiseOutcomeFlag,
         raiseMaintenanceFlag,
         raiseReplacementFlag,
+        returnFlaggedToMaintenance,
         updateProcurementStatus,
         isLoadingRequisitions,
         refreshRequisitions,

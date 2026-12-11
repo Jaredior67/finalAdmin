@@ -12,7 +12,8 @@
 // If accessed as a directory without a trailing slash (e.g. /FixIT), redirect to add trailing slash
 // This ensures relative links like ./assets/ resolve correctly to the directory.
 $uri = $_SERVER['REQUEST_URI'] ?? '';
-$path = parse_url($uri, PHP_URL_PATH);
+$path = parse_url($uri, PHP_URL_PATH) ?: '/';
+$path = '/' . ltrim($path, '/');
 if (substr($path, -1) !== '/' && !pathinfo($path, PATHINFO_EXTENSION)) {
     $queryString = $_SERVER['QUERY_STRING'] ? ('?' . $_SERVER['QUERY_STRING']) : '';
     header('Location: ' . $path . '/' . $queryString, true, 301);
@@ -38,6 +39,12 @@ if (file_exists($distIndex)) {
     header('Content-Type: text/html; charset=UTF-8');
     header('X-Frame-Options: SAMEORIGIN');
     header('X-Content-Type-Options: nosniff');
+    // Never let the browser keep an old shell: it points at hashed bundles
+    // that get deleted on the next build, and a cached shell is how a fix can
+    // appear to "not work" for days in an already-open tab.
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
     readfile($distIndex);
     exit;
 }

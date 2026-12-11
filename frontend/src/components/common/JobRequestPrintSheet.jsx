@@ -2,19 +2,24 @@ import React from 'react';
 
 import isatuLogo from '../../assets/isatu-logo.png';
 import { SCOPE_SECTIONS } from '../../utils/jobRequestIntake';
-import { PDAS_HEAD_NAME, CAMPUS_ADMIN_NAME, PDAS_HEAD_TITLE, APPROVER_TITLE, approvalStamp, formatGovTimestamp, formatDateMDY } from '../../utils/approvalSignatures';
+import { PDAS_HEAD_NAME, CAMPUS_ADMIN_NAME, APPROVER_TITLE, approvalStamp, formatGovTimestamp, formatDateMDY } from '../../utils/approvalSignatures';
 import { useData } from '../../context/DataContext';
-import { RealQrCode } from './RealQrCode';
+import { useAuth } from '../../context/AuthContext';
 
 // Official Print-safe QF-PDAS-DC-01 sheet.
 // Matches the official university document standard (ISAT U Dumangas Campus).
 export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
-  const { formTemplateConfig } = useData() || {};
+  const { formTemplateConfig, users } = useData() || {};
+  const { currentUser } = useAuth() || {};
   const tpl = customConfig || formTemplateConfig || {};
+  const activePdasAdmin = (Array.isArray(users) ? users : []).find(
+    (u) => String(u?.role || '').toLowerCase() === 'admin' && String(u?.status || 'active').toLowerCase() === 'active'
+  );
+  const livePdasHeadName =
+    (String(currentUser?.role || '').toLowerCase() === 'admin' && currentUser?.name && !/^system\s+administrator$/i.test(currentUser.name.trim()) ? currentUser.name.trim() : '') ||
+    (activePdasAdmin?.name && !/^system\s+administrator$/i.test(activePdasAdmin.name.trim()) ? activePdasAdmin.name.trim() : '') ||
+    PDAS_HEAD_NAME;
   const tracking = req?.controlNo || req?.ticket_no || req?.id || 'PENDING, issued when the work order is assigned';
-  const trackingQrCode = req?.officialTrackingNo || req?.controlNo || req?.ticket_no || req?.id || 'JR-PENDING';
-
-
 
   if (!req) return null;
   const scope = req.scopeOfWorks || {};
@@ -113,7 +118,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
     return '';
   };
 
-  const cell = { border: '1px solid #000', padding: '4px 6px', fontSize: '10.5px', verticalAlign: 'top' };
+  const cell = { border: '1px solid #000', padding: '4px 6px', fontSize: '10.5px', verticalAlign: 'top', overflowWrap: 'anywhere', wordBreak: 'break-word' };
   const fontFamily = tpl.fontFamily === 'sans'
     ? "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
     : '"Times New Roman", Times, serif';
@@ -128,18 +133,20 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
         width: '100%',
         maxWidth: '780px',
         margin: '0 auto',
-        border: '1.5px solid #000000',
-        padding: '20px 24px',
+        border: 'none',
+        padding: '12px 16px',
         boxSizing: 'border-box',
-        fontSize: '11px',
-        lineHeight: 1.35
+        fontSize: '10.5px',
+        lineHeight: 1.3,
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word'
       }}
     >
       {/* 1. Header Box */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', tableLayout: 'fixed', marginBottom: '12px' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', tableLayout: 'fixed', marginBottom: '8px' }}>
         <tbody>
           <tr>
-            <td style={{ ...cell, width: '70px', textAlign: 'center', borderRight: '1.5px solid #000' }}>
+            <td style={{ ...cell, width: '70px', textAlign: 'center', verticalAlign: 'middle', borderRight: '1.5px solid #000' }}>
               <img
                 src={tpl.customLogoUrl || isatuLogo}
                 alt="Logo"
@@ -176,7 +183,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
       </table>
 
       {/* 2. Meta Requester Fields */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '10px', fontSize: '11px', lineHeight: '1.5', tableLayout: 'fixed' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '8px', fontSize: '10.5px', lineHeight: '1.4', tableLayout: 'fixed' }}>
         <tbody>
           <tr>
             <td style={{ padding: '2px 0', width: '60%', verticalAlign: 'middle' }}>
@@ -193,7 +200,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
               <strong>Name of Client:</strong> <span style={{ textDecoration: 'underline' }}>{req.requestedBy || '________________________________________________'}</span>
               {req.requesterApproved && (
                 <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', paddingLeft: '2px', marginTop: '1px' }}>
-                  ✓ Electronically signed: {req.requestedBy || 'Requester'}{req.requesterApprovedAt ? ` on ${formatGovTimestamp(req.requesterApprovedAt)}` : ''}
+                  ✓ Electronically signed{req.requesterApprovedAt ? ` on ${formatGovTimestamp(req.requesterApprovedAt)}` : ''}
                 </div>
               )}
             </td>
@@ -208,7 +215,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
               <strong>Immediate Supervisor:</strong> <span style={{ textDecoration: 'underline' }}>{supervisorDisplay || '________________________________________________'}</span>
               {isSupervisorElectronicallyApproved && (
                 <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', paddingLeft: '2px', marginTop: '1px' }}>
-                  ✓ Electronically signed: {supervisorDisplay || 'Immediate Supervisor'}{supervisorApprovalDate ? ` on ${formatGovTimestamp(supervisorApprovalDate)}` : ''}
+                  ✓ Electronically signed{supervisorApprovalDate ? ` on ${formatGovTimestamp(supervisorApprovalDate)}` : ''}
                 </div>
               )}
             </td>
@@ -230,7 +237,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
       </div>
 
       {/* 4. 2-Column Scope of Works Table: Left [1, 3, 5], Right [2, 4, 6] */}
-      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', borderTop: 'none', marginBottom: '10px', tableLayout: 'fixed' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #000', borderTop: 'none', marginBottom: '8px', tableLayout: 'fixed' }}>
         <tbody>
           {[0, 2, 4].map(row => {
             const leftSec = SCOPE_SECTIONS[row];
@@ -238,39 +245,39 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
             return (
               <tr key={row}>
                 {/* Left Trade Column */}
-                <td style={{ ...cell, width: '50%', borderRight: '1.5px solid #000', padding: '6px 8px' }}>
-                  <div style={{ fontWeight: 'bold', marginBottom: '3px', textTransform: 'uppercase' }}>{leftSec.label}</div>
+                <td style={{ ...cell, width: '50%', borderRight: '1.5px solid #000', padding: '4px 7px' }}>
+                  <div style={{ fontWeight: 'bold', marginBottom: '2px', textTransform: 'uppercase' }}>{leftSec.label}</div>
                   <div style={{ paddingLeft: '8px' }}>
                     {leftSec.options.map(opt => (
-                      <div key={opt} style={{ fontSize: '10px', lineHeight: 1.35, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <div key={opt} style={{ fontSize: '9.5px', lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <span>[{hasOpt(leftSec.key, opt) ? '✓' : ' '}]</span>
                         <span>{opt}</span>
                       </div>
                     ))}
                   </div>
-                  <div style={{ fontSize: '10px', marginTop: '4px' }}>
+                  <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
                     <strong>Description of Work:</strong> <span style={{ textDecoration: 'underline' }}>{descOf(leftSec.key) || '____________________'}</span>
                   </div>
-                  <div style={{ fontSize: '10px', marginTop: '2px' }}>
+                  <div style={{ fontSize: '9.5px', marginTop: '2px' }}>
                     <strong>Date Complied:</strong> <span style={{ textDecoration: 'underline' }}>{compliedOf(leftSec.key) || '____________________'}</span>
                   </div>
                 </td>
 
                 {/* Right Trade Column */}
-                <td style={{ ...cell, width: '50%', padding: '6px 8px' }}>
-                  <div style={{ fontWeight: 'bold', marginBottom: '3px', textTransform: 'uppercase' }}>{rightSec.label}</div>
+                <td style={{ ...cell, width: '50%', padding: '4px 7px' }}>
+                  <div style={{ fontWeight: 'bold', marginBottom: '2px', textTransform: 'uppercase' }}>{rightSec.label}</div>
                   <div style={{ paddingLeft: '8px' }}>
                     {rightSec.options.map(opt => (
-                      <div key={opt} style={{ fontSize: '10px', lineHeight: 1.35, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <div key={opt} style={{ fontSize: '9.5px', lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <span>[{hasOpt(rightSec.key, opt) ? '✓' : ' '}]</span>
                         <span>{opt}</span>
                       </div>
                     ))}
                   </div>
-                  <div style={{ fontSize: '10px', marginTop: '4px' }}>
+                  <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
                     <strong>Description of Work:</strong> <span style={{ textDecoration: 'underline' }}>{descOf(rightSec.key) || '____________________'}</span>
                   </div>
-                  <div style={{ fontSize: '10px', marginTop: '2px' }}>
+                  <div style={{ fontSize: '9.5px', marginTop: '2px' }}>
                     <strong>Date Complied:</strong> <span style={{ textDecoration: 'underline' }}>{compliedOf(rightSec.key) || '____________________'}</span>
                   </div>
                 </td>
@@ -281,11 +288,11 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
       </table>
 
       {/* 5. ACTION TAKEN Section */}
-      <div style={{ border: '1.5px solid #000', padding: '7px 10px', marginBottom: '10px', fontSize: '10.5px' }}>
-        <div style={{ fontWeight: 'bold', marginBottom: '6px', textTransform: 'uppercase' }}>ACTION TAKEN:</div>
+      <div style={{ border: '1.5px solid #000', padding: '6px 9px', marginBottom: '8px', fontSize: '10px' }}>
+        <div style={{ fontWeight: 'bold', marginBottom: '5px', textTransform: 'uppercase' }}>ACTION TAKEN:</div>
 
         {/* Option 1: Endorsed to Design Team */}
-        <div style={{ marginBottom: '8px' }}>
+        <div style={{ marginBottom: '6px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
             <div style={{ fontWeight: 'bold' }}>
               [{actionTaken.endorsedDesignTeam?.checked ? '✓' : ' '}] Endorsed to Design Team for preparations of:
@@ -322,7 +329,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
           </div>
         </div>
 
-        {/* Option 3: Returned to Client — filled by PDAS Head / System Administrator */}
+        {/* Option 3: Returned to Client — filled by PDAS Director */}
         <div style={{ marginBottom: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
             <div style={{ fontWeight: 'bold' }}>
@@ -343,7 +350,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
             </div>
           </div>
           <div style={{ fontSize: '8.5px', color: '#64748b', fontStyle: 'italic', marginTop: '3px', paddingLeft: '2px' }}>
-            * To be filled in by the PDAS Head / System Administrator after receipt of the request.
+            * To be filled in by the PDAS Director after receipt of the request.
           </div>
         </div>
 
@@ -363,13 +370,13 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
           </span>
         </div>
 
-        <div style={{ textAlign: 'center', marginTop: '16px' }}>
+        <div style={{ textAlign: 'center', marginTop: '12px' }}>
           {pdasApproved && pdasStamp && (
-            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '6px' }}>
-              ✓ Electronically signed: {pdasStamp}{req.adminApprovedAt ? ` on ${formatGovTimestamp(req.adminApprovedAt)}` : ''}
+            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '4px' }}>
+              ✓ Electronically signed{req.adminApprovedAt ? ` on ${formatGovTimestamp(req.adminApprovedAt)}` : ''}
             </div>
           )}
-          <div style={{ fontWeight: 'bold', fontSize: '11.5px', letterSpacing: '0.02em' }}>{PDAS_HEAD_NAME}</div>
+          <div style={{ fontWeight: 'bold', fontSize: '11px', letterSpacing: '0.02em', textTransform: 'uppercase' }}>{livePdasHeadName}</div>
           <div style={{ borderTop: '1px solid #000', width: '220px', margin: '2px auto 2px' }} />
           <div style={{ fontSize: '10px', fontWeight: 'bold' }}>Head, PDAS</div>
           <div style={{ fontSize: '9.5px', color: '#334155' }}>Director, Planning Development and Auxiliary Services</div>
@@ -377,7 +384,7 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
       </div>
 
       {/* 6. FINAL ACTION Section */}
-      <div style={{ border: '1.5px solid #000', padding: '7px 10px', fontSize: '10.5px' }}>
+      <div style={{ border: '1.5px solid #000', padding: '6px 9px', fontSize: '10px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
           <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
             <span style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>FINAL ACTION:</span>
@@ -389,38 +396,21 @@ export const JobRequestPrintSheet = ({ req, customConfig = null }) => {
           </div>
         </div>
 
-        <div style={{ textAlign: 'center', marginTop: '16px' }}>
+        <div style={{ textAlign: 'center', marginTop: '12px' }}>
           {approverApproved && approverStamp && (
-            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '6px' }}>
-              ✓ Electronically signed: {approverStamp}{req.campusAdminApprovedAt ? ` on ${formatGovTimestamp(req.campusAdminApprovedAt)}` : ''}
+            <div style={{ color: '#1e40af', fontWeight: '600', fontSize: '9px', marginBottom: '4px' }}>
+              ✓ Electronically approved{req.campusAdminApprovedAt ? ` on ${formatGovTimestamp(req.campusAdminApprovedAt)}` : ''}
             </div>
           )}
-          <div style={{ fontWeight: 'bold', fontSize: '11.5px', letterSpacing: '0.02em' }}>{CAMPUS_ADMIN_NAME}</div>
+          <div style={{ fontWeight: 'bold', fontSize: '11px', letterSpacing: '0.02em' }}>{CAMPUS_ADMIN_NAME}</div>
           <div style={{ borderTop: '1px solid #000', width: '220px', margin: '2px auto 2px' }} />
           <div style={{ fontSize: '10px', fontWeight: 'bold' }}>{tpl.approverTitle || APPROVER_TITLE}</div>
         </div>
 
-        <div style={{ fontSize: '9px', textAlign: 'right', marginTop: '6px', color: '#475569' }}>
+        <div style={{ fontSize: '9px', textAlign: 'right', marginTop: '5px', color: '#475569' }}>
           {tpl.copyDistribution || 'Copy distribution: 1 – PDAS, 1 – GSM, 1 – Client'}
         </div>
       </div>
-
-      {/* 7. Hardcopy Verification QR Strip */}
-      {tpl.showVerificationQr !== false && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', border: '1px solid #000', padding: '5px 8px' }}>
-          <RealQrCode
-            value={`FIXIT-REQ:${trackingQrCode}`}
-            size={56}
-            margin={1}
-            level="M"
-            title={`Verification QR for ${trackingQrCode}`}
-          />
-          <div style={{ fontSize: '10px', lineHeight: 1.5 }}>
-            <div><strong>Verify this form:</strong> {tpl.verificationText || `scan to check tracking ${tracking} against the PDAS record.`}</div>
-            <div>{tpl.documentCode || 'QF-PDAS-DC-01'} • {tpl.campusName || 'ISAT U Dumangas Campus'}</div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

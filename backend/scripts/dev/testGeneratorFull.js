@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { generateJobRequestDocx } from './docxJobRequestGenerator.js';
+import { generateJobRequestDocx } from '../../src/utils/docxJobRequestGenerator.js';
 import { execSync } from 'child_process';
 
 async function run() {

@@ -4,7 +4,7 @@ import { Inbox } from 'lucide-react';
 export const EmptyState = ({
   icon: Icon = Inbox,
   title = 'No items found',
-  description = 'There are no records matching your current filter criteria.',
+  description = 'No matching items. Try clearing your filters.',
   action = null
 }) => {
   return (
@@ -13,7 +13,7 @@ export const EmptyState = ({
       padding: '48px 24px',
       background: '#ffffff',
       borderRadius: '12px',
-      border: '1px dashed #cbd5e1',
+      border: '1px solid var(--border-subtle, #e2e8f0)',
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',

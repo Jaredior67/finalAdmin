@@ -1,14 +1,81 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import pool from '../config/db.js';
 
-// Phase 2: server-side logout invalidation. Revoked tokens are rejected until
-// they naturally expire. In-memory by design for the single-instance XAMPP
-// deployment (cleared on restart; pair with short JWT expiry).
-const revokedTokens = new Set();
+// Persistent + in-memory token revocation.
+// We store SHA-256 hashes (never raw JWTs) in both an in-memory Map (tokenHash -> expiresAtMs)
+// for O(1) checks and in MySQL `revoked_tokens` so logouts survive server restarts.
+const revokedTokens = new Map();
+const DEFAULT_REVOCATION_TTL_MS = 24 * 60 * 60 * 1000;
+let dbPersistenceReady = false;
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function getTokenExpiryMs(token) {
+  try {
+    const decoded = jwt.decode(token);
+    if (decoded && typeof decoded.exp === 'number') {
+      return decoded.exp * 1000;
+    }
+  } catch {
+    // Fallback to default TTL
+  }
+  return Date.now() + DEFAULT_REVOCATION_TTL_MS;
+}
+
+function pruneExpiredRevocations(now = Date.now()) {
+  for (const [hash, expMs] of revokedTokens) {
+    if (expMs <= now) revokedTokens.delete(hash);
+  }
+}
 
 export function revokeToken(token) {
-  if (token) revokedTokens.add(token);
-  if (revokedTokens.size > 10000) revokedTokens.clear();
+  if (!token) return;
+  const hash = hashToken(token);
+  const expMs = getTokenExpiryMs(token);
+  revokedTokens.set(hash, expMs);
+  if (revokedTokens.size > 10000) pruneExpiredRevocations();
+
+  // Persist to MySQL once the server has initialized DB persistence (avoids opening
+  // an idle MySQL pool socket during DB-less unit tests when MySQL is running locally).
+  if (dbPersistenceReady) {
+    const expiresAt = new Date(expMs);
+    pool.query(
+      'INSERT IGNORE INTO revoked_tokens (token_hash, expires_at) VALUES (?, ?)',
+      [hash, expiresAt]
+    ).catch(() => { });
+  }
+}
+
+export async function loadRevokedTokens() {
+  try {
+    await pool.query('DELETE FROM revoked_tokens WHERE expires_at < NOW()');
+    const [rows] = await pool.query(
+      'SELECT token_hash, UNIX_TIMESTAMP(expires_at) * 1000 AS exp_ms FROM revoked_tokens WHERE expires_at >= NOW()'
+    );
+    for (const row of rows) {
+      if (row.token_hash) {
+        revokedTokens.set(row.token_hash, Number(row.exp_ms) || (Date.now() + DEFAULT_REVOCATION_TTL_MS));
+      }
+    }
+    dbPersistenceReady = true;
+  } catch (err) {
+    console.warn('[auth] Could not load persisted revoked_tokens:', err.message);
+  }
+}
+
+export function isTokenRevoked(token) {
+  if (!token) return false;
+  const hash = hashToken(token);
+  const expMs = revokedTokens.get(hash);
+  if (!expMs) return false;
+  if (expMs <= Date.now()) {
+    revokedTokens.delete(hash);
+    return false;
+  }
+  return true;
 }
 
 /* The token carried { id, role, email } and the role was trusted from it for
@@ -32,24 +99,29 @@ async function loadCurrentUser(id) {
   if (cached && Date.now() - cached.at < HYDRATE_TTL_MS) return cached.user;
 
   const [rows] = await pool.query(
-    'SELECT id, role, is_supervisor, email, first_name, last_name, department, status FROM users WHERE id = ?',
+    'SELECT id, role, is_supervisor, email, first_name, middle_name, last_name, ext_name, department, status FROM users WHERE id = ?',
     [id]
   );
   const row = rows[0];
   if (!row) return null;
 
   const isSup = Boolean(row.is_supervisor || row.role === 'supervisor');
+  const fullName = [row.first_name, row.middle_name, row.last_name, row.ext_name].filter(Boolean).join(' ').trim();
   const user = {
     id: row.id,
     role: row.role,
     is_supervisor: isSup ? 1 : 0,
     isSupervisor: isSup,
     email: row.email,
-    name: [row.first_name, row.last_name].filter(Boolean).join(' ') || row.email,
+    name: fullName || row.email,
     first_name: row.first_name || '',
+    middle_name: row.middle_name || '',
     last_name: row.last_name || '',
+    ext_name: row.ext_name || '',
     firstName: row.first_name || '',
+    middleName: row.middle_name || '',
     lastName: row.last_name || '',
+    extName: row.ext_name || '',
     department: row.department || '',
     status: row.status
   };
@@ -69,7 +141,7 @@ export async function verifyToken(req, res, next) {
   if (!token) {
     return res.status(401).json({ message: 'Missing or invalid Authorization header.' });
   }
-  if (revokedTokens.has(token)) {
+  if (isTokenRevoked(token)) {
     return res.status(401).json({ message: 'Session has been signed out. Please sign in again.' });
   }
 

@@ -1,4 +1,27 @@
-import { CAMPUS_ROOM_QR_PRESETS } from '../components/common/QrCodeScannerModal';
+import { CAMPUS_ROOM_QR_PRESETS } from './campusRoomQrPresets';
+
+/**
+ * Extracts a ?qr= / ?loc= / ?location= parameter from a URL or returns the raw string.
+ */
+export function extractRawQrParam(rawInput) {
+  if (!rawInput) return '';
+  const text = String(rawInput).trim();
+  if (!text) return '';
+
+  if (text.includes('?') || text.startsWith('http://') || text.startsWith('https://')) {
+    try {
+      const url = new URL(text.startsWith('http') ? text : `http://localhost/${text.replace(/^#\/?/, '')}`);
+      let targetRef = url.searchParams.get('qr') || url.searchParams.get('loc') || url.searchParams.get('location');
+      if (!targetRef && url.hash && url.hash.includes('?')) {
+        const hashParams = new URLSearchParams(url.hash.substring(url.hash.indexOf('?')));
+        targetRef = hashParams.get('qr') || hashParams.get('loc') || hashParams.get('location');
+      }
+      if (targetRef) return targetRef.trim();
+    } catch { /* fall back to text */ }
+  }
+
+  return text;
+}
 
 /**
  * Resolves a QR code or scanned URL into a structured campus location.
@@ -18,14 +41,21 @@ export function resolveLocationFromQr(rawInput, campusLocations = []) {
   const allKnown = [
     ...(Array.isArray(campusLocations) ? campusLocations : []),
     ...CAMPUS_ROOM_QR_PRESETS
-  ].map((loc) => ({
-    id: loc.id,
-    qrCodeRef: loc.qrCodeRef || loc.qr_code || '',
-    building: loc.building || 'Campus Facility',
-    floor: loc.floor || 'Ground Floor',
-    room: loc.room || loc.description || '',
-    codeLabel: loc.codeLabel || (loc.qrCodeRef ? loc.qrCodeRef.replace(/^ISATU-/, '') : loc.room || '')
-  }));
+  ].map((loc) => {
+    const rawId = loc.locationId ?? loc.id;
+    const numericId = /^\d+$/.test(String(rawId ?? '')) ? Number(rawId) : null;
+    const qrRef = loc.qrCodeRef || loc.qr_code || '';
+    return {
+      id: rawId,
+      locationId: numericId,
+      qrCodeRef: qrRef,
+      building: loc.building || 'Campus Facility',
+      floor: loc.floor || 'Ground Floor',
+      room: loc.room || loc.description || '',
+      description: loc.description || '',
+      codeLabel: loc.codeLabel || (qrRef ? qrRef.replace(/^ISATU-/, '') : loc.room || '')
+    };
+  });
 
   const findMatch = (key) => {
     if (!key) return null;
@@ -40,7 +70,13 @@ export function resolveLocationFromQr(rawInput, campusLocations = []) {
     const hitLabel = allKnown.find((l) => l.codeLabel && l.codeLabel.toLowerCase() === clean);
     if (hitLabel) return hitLabel;
 
-    // 3. Match on room name
+    // 3. Exact match on database numeric ID
+    if (/^\d+$/.test(clean)) {
+      const hitId = allKnown.find((l) => l.locationId !== null && String(l.locationId) === clean);
+      if (hitId) return hitId;
+    }
+
+    // 4. Match on room name
     const hitRoom = allKnown.find((l) => l.room && l.room.toLowerCase() === clean);
     if (hitRoom) return hitRoom;
 
@@ -48,22 +84,10 @@ export function resolveLocationFromQr(rawInput, campusLocations = []) {
   };
 
   // Check 1: Is it a URL? Extract query params from search OR hash
-  if (text.includes('?') || text.startsWith('http://') || text.startsWith('https://')) {
-    try {
-      const url = new URL(text.startsWith('http') ? text : `http://localhost/${text.replace(/^#\/?/, '')}`);
-      let targetRef = url.searchParams.get('qr') || url.searchParams.get('loc') || url.searchParams.get('location');
-
-      if (!targetRef && url.hash && url.hash.includes('?')) {
-        const hashSearch = url.hash.substring(url.hash.indexOf('?'));
-        const hashParams = new URLSearchParams(hashSearch);
-        targetRef = hashParams.get('qr') || hashParams.get('loc') || hashParams.get('location');
-      }
-
-      if (targetRef) {
-        const found = findMatch(targetRef);
-        if (found) return found;
-      }
-    } catch {}
+  const urlExtracted = extractRawQrParam(text);
+  if (urlExtracted && urlExtracted !== text) {
+    const found = findMatch(urlExtracted);
+    if (found) return found;
   }
 
   // Check 2: Direct match on raw input
@@ -85,7 +109,7 @@ export function resolveLocationFromQr(rawInput, campusLocations = []) {
           codeLabel: parsed.codeLabel || 'CUSTOM-QR'
         };
       }
-    } catch {}
+    } catch { }
   }
 
   // Check 4: Delimited text: "Building — Floor — Room" or "Building - Room"
@@ -118,11 +142,10 @@ export function resolveLocationFromQr(rawInput, campusLocations = []) {
 /**
  * Returns the value encoded into a printed QR tag.
  *
- * - On a real host (school server / LAN IP / tunnel) this is a full URL, so any
- *   phone camera opens the app with the location pre-filled.
- * - On localhost the URL would only work on this one computer, so the raw tag
- *   is encoded instead — the in-app scanner resolves raw tags directly, and the
- *   printed code still decodes to the room's reference.
+ * - In the browser (LAN IP, domain, or localhost) this encodes a full
+ *   scannable URL (?qr=<tag>) so phone cameras and desktop scanners open
+ *   FixIT PDAS directly at the job-request form with that room pre-filled.
+ * - In Node/headless contexts without `window`, returns the raw tag.
  * - `VITE_PUBLIC_APP_URL` overrides the origin for hosted deployments.
  */
 export function getSystemQrUrl(qrCodeRef) {
@@ -133,17 +156,10 @@ export function getSystemQrUrl(qrCodeRef) {
   let envBase = '';
   try {
     envBase = String(import.meta.env?.VITE_PUBLIC_APP_URL || '').trim();
-  } catch {}
+  } catch { }
 
   const base = (envBase || `${window.location.origin}${window.location.pathname}`).replace(/[?#].*$/, '');
-
-  let hostname = '';
-  try {
-    hostname = new URL(base, window.location.href).hostname;
-  } catch {}
-
-  const isLoopback = !hostname || /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i.test(hostname);
-  if (!envBase && isLoopback) return tag;
+  if (!base) return tag;
 
   return `${base}${base.includes('?') ? '&' : '?'}qr=${encodeURIComponent(tag)}`;
 }
@@ -160,7 +176,7 @@ export function getPendingScannedQr() {
     const searchParams = new URLSearchParams(window.location.search);
     const fromSearch = searchParams.get('qr') || searchParams.get('loc') || searchParams.get('location');
     if (fromSearch) return fromSearch.trim();
-  } catch {}
+  } catch { }
 
   // 2. Check window.location.hash (#/?qr=... or #new-request?qr=...)
   try {
@@ -171,13 +187,13 @@ export function getPendingScannedQr() {
       const fromHash = hashParams.get('qr') || hashParams.get('loc') || hashParams.get('location');
       if (fromHash) return fromHash.trim();
     }
-  } catch {}
+  } catch { }
 
   // 3. Check sessionStorage
   try {
     const saved = sessionStorage.getItem('fixit_pending_qr_code');
     if (saved) return saved.trim();
-  } catch {}
+  } catch { }
 
   return null;
 }
@@ -189,7 +205,7 @@ export function savePendingScannedQr(qr) {
   if (typeof window === 'undefined' || !qr) return;
   try {
     sessionStorage.setItem('fixit_pending_qr_code', String(qr).trim());
-  } catch {}
+  } catch { }
 }
 
 /**
@@ -221,7 +237,7 @@ export function stripQrUrlParam() {
     if (changed) {
       window.history.replaceState({}, document.title, url.toString());
     }
-  } catch {}
+  } catch { }
 }
 
 /**
@@ -232,6 +248,6 @@ export function clearPendingScannedQr() {
   if (typeof window === 'undefined') return;
   try {
     sessionStorage.removeItem('fixit_pending_qr_code');
-  } catch {}
+  } catch { }
   stripQrUrlParam();
 }

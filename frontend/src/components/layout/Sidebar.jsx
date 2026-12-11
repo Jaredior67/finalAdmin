@@ -2,8 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Menu,
   LogOut,
-  X,
-  History
+  X
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -18,15 +17,6 @@ import { buildMyQueue } from '../maintenance/queueConfig';
 import { filterMyRequests } from '../../utils/myRequests';
 
 
-const SECTION_LABEL = {
-  fontSize: '10px',
-  fontWeight: '700',
-  color: '#798dbd',
-  textTransform: 'uppercase',
-  letterSpacing: '0.08em',
-  paddingLeft: '12px',
-};
-
 export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCollapse, mobileOpen = false, onCloseMobile = null }) => {
   const { currentUser, logout, isSuperAdmin, isAdmin, isCampusAdmin, isSupervisor, isMaintenance, isFacultyOrStaff } = useAuth();
   const { unreadMessagesCount, pendingApprovals, pendingRegistrationsCount, requisitions, notifications } = useData();
@@ -38,17 +28,30 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
   const effectiveCollapsed = isCollapsed && !mobileOpen;
   const [isSignOutConfirmOpen, setIsSignOutConfirmOpen] = useState(false);
 
-  // Auto-collapse only on desktop/tablet widths (between 768px and 1100px)
+  // Auto-collapse only on desktop/tablet widths (strictly above 768px and below 1100px)
   useEffect(() => {
-    const onResize = () => {
-      if (window.innerWidth >= 768 && window.innerWidth < 1100) {
+    const handleResize = () => {
+      if (window.innerWidth > 768 && window.innerWidth < 1100) {
         setCollapsed(true);
       }
     };
-    onResize();
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
   }, [setCollapsed]);
+
+  // Close the mobile drawer if the viewport widens past 768px while open
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const handleResize = () => {
+      if (window.innerWidth > 768) {
+        onCloseMobile?.();
+      }
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [mobileOpen, onCloseMobile]);
 
   const workspaceName = isSuperAdmin
     ? 'System Administration'
@@ -59,6 +62,13 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
         : isFacultyOrStaff
           ? (isSupervisor ? 'Immediate Supervisor' : 'Faculty & Staff Portal')
           : 'PDAS Facility Management';
+
+  // Role label shown under the name in the sidebar identity card
+  const rawRoleLabel = currentUser?.roleTitle || currentUser?.role || 'User';
+  const profileRoleLabel =
+    rawRoleLabel.trim().toLowerCase() === String(currentUser?.name || '').trim().toLowerCase()
+      ? ''
+      : rawRoleLabel;
 
   // Counts for Dynamic Badges
   const pendingCampusAdminApprovalsCount = (requisitions || []).filter(r =>
@@ -79,7 +89,10 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
   // derive the ticket set from the same shared helper.
   const techQueue = buildMyQueue(requisitions, currentUser);
   const techActiveCount = techQueue.filter(r => r.status !== 'Completed').length;
-  const replacementCount = techQueue.filter(r => r.replacementFlag?.isFlagged || r.maintenanceFlag?.type === 'Disposal').length;
+  const techReplacementCount = techQueue.filter(r => r.replacementFlag?.isFlagged || r.maintenanceFlag?.type === 'Disposal').length;
+  const adminReplacementCount = (requisitions || []).filter(r => !r.isArchived && (r.replacementFlag?.isFlagged || r.maintenanceFlag?.type === 'Disposal')).length;
+  const facultyReplacementCount = filterMyRequests(requisitions, currentUser)
+    .filter(r => !r.isArchived && (r.replacementFlag?.isFlagged || r.maintenanceFlag?.type === 'Disposal')).length;
 
   const unreadNotificationsCount = (Array.isArray(notifications) ? notifications : [])
     .filter(n => n && typeof n === 'object' && n.unread).length;
@@ -87,7 +100,7 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
   // badgeKey -> count, so nav items stay declarative instead of nested ternaries
   const maintenanceBadges = {
     techActiveCount: techActiveCount || null,
-    replacementCount: replacementCount || null,
+    replacementCount: techReplacementCount || null,
     unreadMessagesCount: unreadMessagesCount || null,
     unreadNotificationsCount: unreadNotificationsCount || null,
     unreadNotifications: unreadNotificationsCount || null
@@ -107,12 +120,13 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
             title={item.label}
             className={`sidebar-nav-item ${isActive ? 'is-active' : ''}`}
             onClick={() => {
-              onTabChange(item.id);
+              onTabChange(item.id, { source: 'sidebar' });
               if (onCloseMobile) onCloseMobile();
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
-                onTabChange(item.id);
+                e.preventDefault();
+                onTabChange(item.id, { source: 'sidebar' });
                 if (onCloseMobile) onCloseMobile();
               }
             }}
@@ -123,31 +137,15 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
               padding: effectiveCollapsed ? '9px 0' : '8px 12px',
               borderRadius: '8px',
               cursor: 'pointer',
-              background: isActive ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
-              color: isActive ? '#ffffff' : '#c5d2eb',
               fontWeight: isActive ? '600' : '500',
               fontSize: '13px',
               lineHeight: 1.25,
               position: 'relative',
-              boxShadow: isActive ? 'inset 0 1px 0 rgba(255, 255, 255, 0.1)' : 'none',
-              border: 'none',
-              transition: 'background 0.15s ease, color 0.15s ease'
-            }}
-            onMouseEnter={(e) => {
-              if (!isActive) {
-                e.currentTarget.style.background = 'rgba(255, 255, 255, 0.06)';
-                e.currentTarget.style.color = '#ffffff';
-              }
-            }}
-            onMouseLeave={(e) => {
-              if (!isActive) {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = '#c5d2eb';
-              }
+              border: 'none'
             }}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-              <span className="nav-icon" style={{ display: 'flex', alignItems: 'center', color: isActive ? '#ffffff' : '#8da2c9', flexShrink: 0 }}>
+              <span className="nav-icon" style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
                 <Icon size={16} strokeWidth={isActive ? 2.2 : 2} />
               </span>
               {!effectiveCollapsed && (
@@ -155,16 +153,19 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
               )}
             </span>
             {!effectiveCollapsed && item.badge ? (
-              <span style={{
-                backgroundColor: '#f59e0b',
-                color: '#071746',
-                fontSize: '11px',
-                fontWeight: '800',
-                padding: '1px 7px',
-                borderRadius: '999px',
-                lineHeight: '1.4',
-                flexShrink: 0,
-              }}>
+              <span
+                className="sidebar-nav-badge"
+                style={{
+                  backgroundColor: '#f59e0b',
+                  color: '#071746',
+                  fontSize: '11px',
+                  fontWeight: '800',
+                  padding: '1px 7px',
+                  borderRadius: '999px',
+                  lineHeight: '1.4',
+                  flexShrink: 0,
+                }}
+              >
                 {item.badge}
               </span>
             ) : null}
@@ -176,14 +177,51 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
 
   const renderSection = (label, content, marginTop = false) => (
     <>
+      {marginTop && (
+        <div
+          className="sidebar-section-divider"
+          aria-hidden="true"
+        />
+      )}
       {!effectiveCollapsed && (
-        <div style={{ ...SECTION_LABEL, marginTop: marginTop ? '14px' : '0', marginBottom: '6px' }}>
+        <div
+          className="sidebar-section-label"
+          style={{ marginTop: marginTop ? '2px' : '0', marginBottom: '6px' }}
+        >
           {label}
         </div>
       )}
-      {marginTop && effectiveCollapsed && <div style={{ height: '10px' }} />}
       {content}
     </>
+  );
+
+  const renderProfileCard = () => (
+    currentUser ? (
+      <div
+        className={`sidebar-profile-card${effectiveCollapsed ? ' is-collapsed' : ''}`}
+        title={`${currentUser.name} — ${currentUser.roleTitle || currentUser.role || 'User'}`}
+      >
+        <div
+          className="sidebar-profile-avatar"
+          style={{ backgroundColor: currentUser.avatarColor || '#0f2766' }}
+          aria-hidden="true"
+        >
+          {currentUser.avatarUrl ? (
+            <img src={currentUser.avatarUrl} alt="" />
+          ) : (
+            currentUser.initial || (currentUser.name && currentUser.name.charAt(0)) || 'U'
+          )}
+        </div>
+        {!effectiveCollapsed && (
+          <div className="sidebar-profile-details">
+            <span className="sidebar-profile-name">{currentUser.name}</span>
+            {profileRoleLabel && (
+              <span className="sidebar-profile-role">{profileRoleLabel}</span>
+            )}
+          </div>
+        )}
+      </div>
+    ) : null
   );
 
   return (
@@ -197,78 +235,59 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
         />
       )}
       <aside className={`app-sidebar ${effectiveCollapsed ? 'is-collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
-        {/* Sidebar top header bar with collapse toggle */}
-        <div style={{
-          flexShrink: 0,
-          padding: effectiveCollapsed ? '8px 6px' : '8px 12px',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: effectiveCollapsed ? 'center' : 'flex-end',
-          minHeight: '40px',
-        }}>
-          {/* Collapse/expand toggle */}
-          <button
-            type="button"
-            onClick={() => setCollapsed(!isCollapsed)}
-            aria-label={effectiveCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={effectiveCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            style={{
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: 'none',
-              borderRadius: '6px',
-              width: '26px',
-              height: '26px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#c5d2eb',
-              cursor: 'pointer',
-              flexShrink: 0,
-              transition: 'all 0.15s ease'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255, 255, 255, 0.15)'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)'; }}
-          >
-            <Menu size={14} />
-          </button>
+        {/* Sidebar top header bar with workspace info (mobile) or identity (desktop) & collapse/close controls */}
+        <div className="sidebar-header">
+          {mobileOpen ? (
+            <div className="sidebar-mobile-header-info">
+              <span className="sidebar-mobile-workspace">{workspaceName}</span>
+            </div>
+          ) : (
+            renderProfileCard()
+          )}
+
+          {/* Collapse/expand toggle (desktop/tablet only) */}
+          {!mobileOpen && (
+            <button
+              type="button"
+              className="sidebar-collapse-toggle"
+              onClick={() => setCollapsed(!isCollapsed)}
+              aria-label={effectiveCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              title={effectiveCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <Menu size={14} />
+            </button>
+          )}
 
           {/* Mobile close button */}
           {mobileOpen && (
             <button
               type="button"
+              className="sidebar-mobile-close-btn"
               onClick={onCloseMobile}
               aria-label="Close navigation menu"
               title="Close menu"
-              style={{
-                background: 'rgba(255, 255, 255, 0.1)',
-                border: 'none',
-                borderRadius: '8px',
-                width: '32px',
-                height: '32px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#ffffff',
-                cursor: 'pointer',
-                marginLeft: '8px'
-              }}
             >
               <X size={18} />
             </button>
           )}
         </div>
 
+        {/* Mobile drawer keeps the workspace title in the header and renders the account card below it. */}
+        {mobileOpen && renderProfileCard()}
+
         {/* Scrollable Navigation Body */}
-        <div style={{
-          flex: 1,
-          minHeight: 0,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          padding: effectiveCollapsed ? '8px 6px 16px 6px' : '10px 8px 16px 8px',
-          display: 'flex',
-          flexDirection: 'column',
-        }}>
+        <div
+          className="sidebar-scroll-body hide-scrollbar"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: effectiveCollapsed ? '8px 6px 16px 6px' : '10px 8px 16px 8px',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
         {/* Role-Based Navigation Sections */}
         {isSuperAdmin && (
           <>
@@ -321,7 +340,7 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
                   : item.badgeKey === 'unreadNotificationsCount'
                     ? (unreadNotificationsCount || null)
                     : item.badgeKey === 'replacementCount'
-                      ? (replacementCount || null)
+                      ? (adminReplacementCount || null)
                       : null
             }))), true)}
           </>
@@ -329,32 +348,25 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
 
         {isFacultyOrStaff && (
           <>
-            {/* Supervisor queue — shown above own requests when designated */}
+            {/* Supervisor queue — shown at the top only when designated as Immediate Supervisor */}
             {isSupervisor && (
-              <>
-                {renderSection('Immediate Supervisor Queue', renderNavList([
-                  {
-                    id: 'supervisor-queue',
-                    label: 'My Supervisees\u2019 Requests',
-                    icon: supervisorNavigation[0].icon,
-                    badge: pendingSupervisorApprovalsCount || null,
-                    badgeColor: '#d97706'
-                  }
-                ]))}
-              </>
+              renderSection('Supervisor', renderNavList([
+                {
+                  ...supervisorNavigation[0],
+                  badge: pendingSupervisorApprovalsCount || null,
+                  badgeColor: '#d97706'
+                }
+              ]))
             )}
-            {isSupervisor
-              ? renderNavList(facultyNavigation.requisition.slice(0, 1))
-              : renderSection('Overview', renderNavList(facultyNavigation.requisition.slice(0, 1)))}
-            {renderSection('Operations', renderNavList(facultyNavigation.requisition.slice(1).map(item => ({
+            {renderSection('Requests', renderNavList(facultyNavigation.requests.map(item => ({
               ...item,
-              badge: item.id === 'faculty-history' || item.badgeKey === 'facultyActiveTicketsCount'
+              badge: item.badgeKey === 'facultyActiveTicketsCount'
                 ? (facultyActiveTicketsCount || null)
                 : item.badgeKey === 'replacementCount'
-                  ? (replacementCount || null)
+                  ? (facultyReplacementCount || null)
                   : null
-            }))), true)}
-            {renderSection('Management', renderNavList(facultyNavigation.campus.map(item => ({
+            }))), isSupervisor)}
+            {renderSection('Communication', renderNavList(facultyNavigation.communication.map(item => ({
               ...item,
               badge: item.badgeKey === 'unreadMessagesCount'
                 ? (unreadMessagesCount || null)
@@ -362,6 +374,7 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
                   ? (unreadNotificationsCount || null)
                   : null
             }))), true)}
+            {renderSection('Account', renderNavList(facultyNavigation.account), true)}
           </>
         )}
 
@@ -386,38 +399,19 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
       </div>
 
         {/* Sidebar Bottom Action Bar — pinned at bottom matching prototype */}
-        <div style={{ flexShrink: 0, padding: '10px 8px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', background: 'transparent' }}>
+        <div className="sidebar-footer">
           <button
             type="button"
+            className="sidebar-signout-btn"
             onClick={() => setIsSignOutConfirmOpen(true)}
             title="Sign Out"
             style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
               justifyContent: effectiveCollapsed ? 'center' : 'flex-start',
-              gap: '9px',
               padding: effectiveCollapsed ? '8px 0' : '8px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              background: 'transparent',
-              color: '#c5d2eb',
-              fontSize: '13px',
-              fontWeight: '500',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease'
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = '#ef4444';
-              e.currentTarget.style.background = 'rgba(239, 68, 68, 0.12)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = '#c5d2eb';
-              e.currentTarget.style.background = 'transparent';
             }}
           >
             <LogOut size={16} />
-            {!effectiveCollapsed && <span>Sign out</span>}
+            {!effectiveCollapsed && <span>Sign Out</span>}
           </button>
         </div>
 
@@ -430,9 +424,10 @@ export const Sidebar = ({ activeTab, onTabChange, collapsed = false, onToggleCol
             logout();
           }}
           title="Sign Out of FixIT?"
-          message="Are you sure you want to end your current session? You will need to sign back in to access facility management features."
+          message="Sign out of FixIT? You'll need to sign in again to continue."
           confirmText="Sign Out"
           isDanger={true}
+          className="logout-confirm-modal"
         />
       </aside>
     </>

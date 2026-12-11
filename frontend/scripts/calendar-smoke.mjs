@@ -197,16 +197,18 @@ check('the schedule status is shown on the day panel', () => {
   if (!/STATUS_TONES/.test(src)) throw new Error('no status tones');
   if (!/\{status\}/.test(src)) throw new Error('the status label is not rendered');
 });
-check('a legend is drawn from the categories on the board', () => {
-  if (!/legendCategories/.test(src)) throw new Error('the colour chips have no legend');
+check('the category legend chips stay off the calendar', () => {
+  if (/legendCategories/.test(src)) throw new Error('the category legend was reintroduced above the month grid');
 });
 
-console.log('\nscheduling survives without an administrator roster');
-check('the technician picker is not an empty select', () => {
+console.log('\ntechnician selector shows availability and active status');
+check('the technician picker uses custom card-styled dropdown without native select', () => {
   if (/<select[^>]*id="pm-incharge"/.test(src)) {
-    throw new Error('the in-charge control is still a select, which is empty for every non-admin');
+    throw new Error('the in-charge control should use TechnicianDropdownPicker, not a native select');
   }
-  if (!/pm-incharge-list/.test(src)) throw new Error('no datalist backs the in-charge field');
+  if (!/TechnicianDropdownPicker/.test(src) || !/id="pm-incharge"/.test(src) || !/formatTechnicianOption/.test(src)) {
+    throw new Error('the technician picker must render TechnicianDropdownPicker with availability status');
+  }
 });
 
 await server.close();

@@ -21,17 +21,20 @@ export const StatusBadge = ({ status }) => {
         return { cls: 'status-draft', icon: Clock, label: 'Draft' };
       case 'pending-immediate-supervisor-approval':
       case 'pending-supervisor-approval':
-        return { cls: 'status-pending', icon: Clock, label: 'Pending Immediate Supervisor Approval' };
+        return { cls: 'status-pending', icon: Clock, label: 'Awaiting Supervisor' };
       case 'pending':
         return { cls: 'status-pending', icon: Clock, label: 'Pending' };
       case 'under-review':
       case 'review':
         return { cls: 'status-under-review', icon: FileSearch, label: 'Under Review' };
+      case 'for-verification':
+      case 'verification':
+        return { cls: 'status-for-verification', icon: FileSearch, label: 'For Verification' };
       case 'pending-final-approval':
       case 'pending-final':
       case 'awaiting-signatures':
       case 'awaiting':
-        return { cls: 'status-awaiting', icon: Clock, label: 'Pending Final Approval' };
+        return { cls: 'status-awaiting', icon: Clock, label: 'Awaiting Final Approval' };
       case 'approved':
         return { cls: 'status-approved', icon: CheckCircle2, label: 'Approved' };
       case 'in-progress':
@@ -55,7 +58,7 @@ export const StatusBadge = ({ status }) => {
         return { cls: 'status-archived', icon: Archive, label: 'Archived' };
       case 'replacement-disposal':
       case 'disposal':
-        return { cls: 'status-rejected', icon: AlertTriangle, label: 'Replacement Flagged' };
+        return { cls: 'status-rejected', icon: AlertTriangle, label: 'Asset Replacement' };
       default:
         return { cls: 'status-pending', icon: Clock, label: status || 'Pending' };
     }

@@ -25,11 +25,14 @@ export const WorkOrderCard = ({
   onUpdateStatus,
   onFlagOutcome,
   onViewTicket,
-  onPrintFlagReport
+  onPrintFlagReport,
+  onConfirmAssignment
 }) => {
   const isCompleted = task.status === 'Completed';
+  const isForVerification = task.status === 'For Verification';
+  const isPendingConfirmation = !isCompleted && !isForVerification && task.assignmentStatus === 'pending' && task.verificationStatus !== 'verified';
   const isFlagged = Boolean(task.replacementFlag?.isFlagged || task.maintenanceFlag?.type);
-  const canStart = !isCompleted && task.status !== 'Ongoing' && task.status !== 'In Progress';
+  const canStart = !isCompleted && !isForVerification && !isPendingConfirmation && task.status !== 'Ongoing' && task.status !== 'In Progress';
 
   const cardClass = [
     'wo-card',
@@ -47,11 +50,6 @@ export const WorkOrderCard = ({
         <div className="wo-card__ref">
           <span className="wo-card__control-no">{task.controlNo || task.id}</span>
           <CategoryPill category={task.category} />
-          {task.urgency === 'Urgent' && (
-            <span className="wo-card__sla">
-              <Zap size={11} aria-hidden="true" /> 2h Response SLA
-            </span>
-          )}
         </div>
         <div className="wo-card__badges">
           <UrgencyBadge urgency={task.urgency} />
@@ -79,11 +77,40 @@ export const WorkOrderCard = ({
           </span>
         </div>
 
+        {isForVerification && task.verifierName && (
+          <div className="wo-card__meta-item" style={{ color: '#0f766e', fontWeight: '600' }}>
+            <Users size={14} aria-hidden="true" />
+            <span>
+              <strong>Verifier:</strong> {task.verifierName}
+            </span>
+          </div>
+        )}
+
         {task.assignedTo && (
           <div className="wo-card__meta-item">
             <Users size={14} aria-hidden="true" />
             <span>
               <strong>Assigned:</strong> {task.assignedTo}
+            </span>
+          </div>
+        )}
+
+        {(task.scheduledDate || task.scheduledStartTime) && (
+          <div className="wo-card__meta-item" style={{ color: '#1d4ed8', fontWeight: '600' }}>
+            <span>
+              <strong>Scheduled:</strong>{' '}
+              {task.scheduledDate || 'Today'}
+              {task.scheduledStartTime
+                ? (() => {
+                    const fmt = (t) => {
+                      const m = String(t || '').match(/^(\d{1,2}):(\d{2})/);
+                      if (!m) return t;
+                      const h24 = Number(m[1]);
+                      return `${h24 % 12 || 12}:${m[2]} ${h24 >= 12 ? 'PM' : 'AM'}`;
+                    };
+                    return ` · ${fmt(task.scheduledStartTime)}${task.scheduledEndTime ? ` – ${fmt(task.scheduledEndTime)}` : ''}`;
+                  })()
+                : ''}
             </span>
           </div>
         )}
@@ -159,51 +186,125 @@ export const WorkOrderCard = ({
       {/* Requester ISO/IEC 25010 evaluation */}
       {evaluationScore && (
         <div className="wo-card__rating">
-          <Star size={13} fill="#047857" aria-hidden="true" /> Requester Evaluation:{' '}
-          {evaluationScore} / 5.0 (ISO/IEC 25010)
+          <Star size={13} fill="#047857" aria-hidden="true" /> Service Rating:{' '}
+          {evaluationScore} / 5.0
+        </div>
+      )}
+
+      {/* Pre-Endorsement On-Site Verification Banner */}
+      {isForVerification && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          flexWrap: 'wrap',
+          padding: '10px 12px',
+          borderRadius: '8px',
+          background: '#f0fdfa',
+          border: '1px solid #99f6e4',
+          color: '#0f766e',
+          fontSize: '12.5px',
+          fontWeight: '600',
+          marginTop: '8px'
+        }}>
+          <span>Pending on-site verification — inspect the issue and confirm if valid.</span>
+        </div>
+      )}
+
+      {/* Pending Technician Confirmation Banner */}
+      {isPendingConfirmation && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          flexWrap: 'wrap',
+          padding: '10px 12px',
+          borderRadius: '8px',
+          background: '#fffbeb',
+          border: '1px solid #fde68a',
+          color: '#92400e',
+          fontSize: '12.5px',
+          fontWeight: '600',
+          marginTop: '8px'
+        }}>
+          <span>New assignment — accept or decline before starting work.</span>
         </div>
       )}
 
       {/* Actions */}
       <div className="wo-card__actions">
         <div className="wo-card__action-group">
-          <button type="button" className="btn-flag" onClick={() => onFlagOutcome(task)}>
-            <AlertTriangle size={14} aria-hidden="true" />
-            {isFlagged ? 'Update Status Flag' : 'Flag Outcome'}
-          </button>
+          {!isPendingConfirmation && !isForVerification && (
+            <button type="button" className="btn-flag" onClick={() => onFlagOutcome(task)}>
+              <AlertTriangle size={14} aria-hidden="true" />
+              {isFlagged ? 'Update Reported Issue' : 'Report Issue'}
+            </button>
+          )}
           {isFlagged && onPrintFlagReport && (
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => onPrintFlagReport(task)}
-              title="View or print PDF Maintenance Technical Assessment & Flag Report"
+              title="Print Technical Assessment & Flag Report"
             >
-              <Printer size={13} aria-hidden="true" /> Print Flag Report (PDF)
+              <Printer size={13} aria-hidden="true" /> Print
             </button>
           )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onViewTicket(task)}>
-            <Eye size={13} aria-hidden="true" /> View Ticket &amp; Photo
-          </button>
+          {!isForVerification && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onViewTicket(task)}>
+              <Eye size={13} aria-hidden="true" />{' '}
+              {task.verificationStatus === 'verified'
+                ? 'View Photo (Verified)'
+                : 'View Photo & Verify'}
+            </button>
+          )}
         </div>
 
         <div className="wo-card__action-group">
-          {canStart && (
+          {isForVerification ? (
             <button
               type="button"
-              className="btn btn-secondary btn-sm btn-start"
-              onClick={() => onStartWork(task)}
+              className="btn btn-primary btn-sm"
+              onClick={() => onViewTicket(task)}
+              style={{ background: '#0f766e', borderColor: '#0f766e', fontWeight: '700' }}
             >
-              <Zap size={13} aria-hidden="true" /> Start Work On-Site
+              <Eye size={14} aria-hidden="true" />
+              Inspect &amp; Verify Request
             </button>
+          ) : isPendingConfirmation && onConfirmAssignment ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onConfirmAssignment(task)}
+              style={{ background: '#001f9c', fontWeight: '700' }}
+            >
+              Confirm Assignment
+            </button>
+          ) : (
+            <>
+              {canStart && !isFlagged && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm btn-start"
+                  onClick={() => onStartWork(task)}
+                >
+                  <Zap size={13} aria-hidden="true" /> Start Work On-Site
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => onUpdateStatus(task)}
+                disabled={isFlagged && !isCompleted}
+                title={isFlagged && !isCompleted ? 'Status updates are locked while flagged for PDAS Director review' : undefined}
+              >
+                <Wrench size={14} aria-hidden="true" />
+                {isCompleted ? 'View Work Log' : isFlagged ? 'Status Locked (Flagged)' : 'Update Status & Log Parts'}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => onUpdateStatus(task)}
-          >
-            <Wrench size={14} aria-hidden="true" />
-            {isCompleted ? 'View Work Log' : 'Update Status & Log Parts'}
-          </button>
         </div>
       </div>
     </article>

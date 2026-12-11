@@ -8,8 +8,10 @@
     "start:backend": "npm --prefix backend start",
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
+    "dev:https": "npm --prefix frontend run dev:https",
     "dev": "npm --prefix frontend run dev",
     "lint": "npx oxlint backend/src frontend/src",
+    "check:health": "node backend/src/scripts/checkSystemHealth.js",
     "check:login": "npm --prefix backend run check:login",
     "repair:roles": "npm --prefix backend run repair:roles",
     "test": "npm --prefix backend test && npm --prefix frontend test"

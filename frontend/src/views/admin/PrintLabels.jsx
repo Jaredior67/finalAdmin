@@ -1,1 +1,0 @@
-export { PrintLabels } from '../PrintLabels';

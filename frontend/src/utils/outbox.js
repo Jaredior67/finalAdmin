@@ -53,17 +53,24 @@ const writeOutbox = (entries) => {
   }
 };
 
-export const outboxSize = () => readOutbox().length;
+const belongsToOwner = (entry, ownerUserId) =>
+  ownerUserId == null ||
+  entry?.ownerUserId == null ||
+  String(entry.ownerUserId) === String(ownerUserId);
+
+export const outboxSize = (ownerUserId = null) =>
+  readOutbox().filter((entry) => belongsToOwner(entry, ownerUserId)).length;
 
 /**
  * Record a submission that could not reach the server.
  * @returns {boolean} false when the entry could not be stored, meaning the
  *          submission is genuinely lost and the caller must say so.
  */
-export function enqueue(payload) {
+export function enqueue(payload, { ownerUserId = null } = {}) {
   const entries = readOutbox();
   const entry = {
     idempotencyKey: payload.idempotencyKey || newIdempotencyKey(),
+    ownerUserId: ownerUserId != null ? String(ownerUserId) : null,
     payload: { ...payload },
     queuedAt: new Date().toISOString(),
     attempts: 0,
@@ -85,18 +92,22 @@ export function discard(idempotencyKey) {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('storage'));
 }
 
-export function clearOutbox() {
+export function clearOutbox(ownerUserId = null) {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    if (ownerUserId == null) {
+      localStorage.removeItem(STORAGE_KEY);
+    } else {
+      writeOutbox(readOutbox().filter((entry) => !belongsToOwner(entry, ownerUserId)));
+    }
   } catch {}
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('storage'));
 }
 
 /**
- * Try to send everything that is waiting.
+ * Try to send everything that is waiting for the active user.
  * @returns {Promise<{sent:number, failed:number, duplicates:number, lastError:string|null}>}
  */
-export async function flushOutbox() {
+export async function flushOutbox({ ownerUserId = null } = {}) {
   const entries = readOutbox();
   if (entries.length === 0) return { sent: 0, failed: 0, duplicates: 0, lastError: null };
 
@@ -107,6 +118,10 @@ export async function flushOutbox() {
   let lastError = null;
 
   for (const entry of entries) {
+    if (!belongsToOwner(entry, ownerUserId)) {
+      remaining.push(entry);
+      continue;
+    }
     try {
       const res = await apiCreateJobRequest({
         ...entry.payload,
@@ -150,11 +165,11 @@ export const isOffline = () =>
  * The idempotency key is minted here and travels with the payload, so the same
  * key is used for the first attempt and every retry of it.
  */
-export async function submitOrQueue(payload) {
+export async function submitOrQueue(payload, { ownerUserId = null } = {}) {
   const withKey = { ...payload, idempotencyKey: payload.idempotencyKey || newIdempotencyKey() };
 
   if (isOffline()) {
-    const stored = enqueue(withKey);
+    const stored = enqueue(withKey, { ownerUserId });
     return {
       queued: true,
       stored,
@@ -174,7 +189,7 @@ export async function submitOrQueue(payload) {
     const status = Number(err?.status ?? 0);
     const worthRetrying = status === 0 || status >= 500;
     if (worthRetrying) {
-      const stored = enqueue(withKey);
+      const stored = enqueue(withKey, { ownerUserId });
       return { queued: true, stored, idempotencyKey: withKey.idempotencyKey, result: null, error: err };
     }
     return { queued: false, stored: false, idempotencyKey: withKey.idempotencyKey, result: null, error: err };

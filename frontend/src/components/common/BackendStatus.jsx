@@ -16,8 +16,15 @@ export function BackendStatus() {
   const [checking, setChecking] = useState(false);
 
   const check = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     setChecking(true);
-    const result = await checkBackendHealth();
+    let result = await checkBackendHealth();
+    // After laptop sleep/wake, loopback/Wi-Fi may need a brief moment; retry once
+    // before flashing the full-width offline banner.
+    if (!result.online) {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      result = await checkBackendHealth();
+    }
     setStatus(result.online ? 'online' : 'offline');
     if (result.online) setDismissed(false); // auto-restore if it comes back
     setChecking(false);
@@ -27,9 +34,20 @@ export function BackendStatus() {
     // Slight delay so the initial page render isn't blocked
     const initialTimer = setTimeout(check, INITIAL_DELAY_MS);
     const poll = setInterval(check, POLL_INTERVAL_MS);
+    const onWake = () => {
+      if (typeof document === 'undefined' || !document.hidden) check();
+    };
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+    window.addEventListener('pageshow', onWake);
+    document.addEventListener('visibilitychange', onWake);
     return () => {
       clearTimeout(initialTimer);
       clearInterval(poll);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
+      window.removeEventListener('pageshow', onWake);
+      document.removeEventListener('visibilitychange', onWake);
     };
   }, [check]);
 
@@ -47,7 +65,7 @@ export function BackendStatus() {
         left: 0,
         right: 0,
         zIndex: 99999,
-        background: 'linear-gradient(135deg, #7f1d1d 0%, #991b1b 100%)',
+        background: '#991b1b',
         color: '#fef2f2',
         padding: '0',
         boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
@@ -97,13 +115,18 @@ export function BackendStatus() {
             Server not running
           </div>
           <div style={{ fontSize: '12px', color: '#fca5a5', lineHeight: '1.5' }}>
-            Login and all features will fail until the backend is started.
-            {' '}
-            <strong style={{ color: '#fff' }}>Fix:</strong>
-            {' '}Double-click <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>start-dev.bat</code>
-            {' '}in the project folder, or run{' '}
-            <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>npm run dev:backend</code>
-            {' '}in the <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>backend/</code> folder.
+            {import.meta.env.DEV ? (
+              <>
+                Login and all features will fail until the backend is started.{' '}
+                <strong style={{ color: '#fff' }}>Fix:</strong>{' '}
+                Double-click <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>start-dev.bat</code>{' '}
+                in the project folder, or run{' '}
+                <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>npm run dev:backend</code>{' '}
+                in the <code style={{ background: 'rgba(255,255,255,0.2)', padding: '1px 5px', borderRadius: '4px' }}>backend/</code> folder.
+              </>
+            ) : (
+              'Cannot reach the server. Please try again in a moment or contact support.'
+            )}
           </div>
         </div>
 

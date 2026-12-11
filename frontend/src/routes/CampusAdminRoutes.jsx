@@ -7,24 +7,26 @@ import { NotificationsCenter } from '../views/NotificationsCenter';
 import { CampusAdminAnalytics } from '../views/campusAdmin/CampusAdminAnalytics';
 import { SettingsPage } from '../views/SettingsPage';
 
-export const CampusAdminRoutes = ({ activeTab, onTabChange }) => {
+export const CampusAdminRoutes = ({ activeTab, onTabChange, onBack, canGoBack, previousTab, backLabel }) => {
+  const backProps = { onBack: canGoBack ? onBack : undefined, canGoBack, previousTab, backLabel };
+
   switch (activeTab) {
     case 'campus-admin-dashboard':
     case 'campus-approvals':
     case 'executive-dashboard':
       return <CampusAdminDashboard />;
     case 'official-documents':
-      return <OfficialDocuments />;
+      return <OfficialDocuments {...backProps} />;
     case 'approval-history':
-      return <ApprovalHistory />;
+      return <ApprovalHistory {...backProps} />;
     case 'communication-box':
-      return <CommunicationBox />;
+      return <CommunicationBox {...backProps} />;
     case 'notifications':
-      return <NotificationsCenter onNavigateTab={onTabChange} />;
+      return <NotificationsCenter onNavigateTab={onTabChange} {...backProps} />;
     case 'analytics-reports':
-      return <CampusAdminAnalytics />;
+      return <CampusAdminAnalytics {...backProps} />;
     case 'settings':
-      return <SettingsPage onClose={() => onTabChange('campus-admin-dashboard')} />;
+      return <SettingsPage onClose={canGoBack && onBack ? onBack : () => onTabChange('campus-admin-dashboard')} {...backProps} />;
     default:
       return <CampusAdminDashboard />;
   }

@@ -1,41 +1,26 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Bell,
   CheckCheck,
+  CheckSquare,
   Archive,
   RotateCcw,
-  Trash2,
-  Search,
-  Filter,
   AlertTriangle,
   Clock,
   ArrowRight,
-  ExternalLink,
-  ShieldAlert,
   CheckCircle2,
   Wrench,
-  FileText,
-  Mail,
-  X
+  Calendar
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { useOptionalToast } from '../components/ui/Toast';
 import { PageHeader } from '../components/common/PageHeader';
-
-// Pull a ticket reference out of any notification shape
-const extractTicketRef = (n) => {
-  if (!n) return null;
-  if (n.ticketRef || n.controlNo || n.ticket_no || n.reqId) {
-    return String(n.ticketRef || n.controlNo || n.ticket_no || n.reqId).trim();
-  }
-  const haystack = `${n.title || ''} ${n.text || ''} ${n.message || ''}`;
-  const tracked = haystack.match(/([A-Z]{2,4}-\d{4}-\d+|REQ-[A-Z0-9-]+|JR-[A-Z0-9-]+|TKT-[A-Z0-9-]+|TRK-[A-Z0-9-]+)/i);
-  if (tracked) return tracked[0].replace(/[.,:;)]+$/, '').trim();
-  const linkMatch = String(n.link || '').match(/(?:job-requests|job_requests|requests)\/([^/?#]+)/);
-  if (linkMatch) return decodeURIComponent(linkMatch[1]).replace(/[.,:;)]+$/, '').trim();
-  return null;
-};
+import { Modal } from '../components/common/Modal';
+import { SelectionActionBar } from '../components/common/SelectionActionBar';
+import { extractTicketRef, resolveNotificationTarget } from '../utils/notificationNavigation';
+import { ListSearchField } from '../components/common/ListSearchField';
+import { Pagination } from '../components/ui/Pagination';
 
 // Format timestamp cleanly
 const formatNotificationDate = (dateVal) => {
@@ -60,13 +45,29 @@ const formatNotificationDate = (dateVal) => {
   });
 };
 
+// Identify automated follow-up / due / overdue reminder notifications
+const isReminderNotification = (n) => {
+  const title = String(n.title || '').toLowerCase();
+  const body = String(n.text || n.message || '').toLowerCase();
+  return (
+    title.startsWith('reminder:') ||
+    title.includes('overdue') ||
+    title.includes('due today') ||
+    title.includes('upcoming preventive') ||
+    body.includes('follow-up reminder')
+  );
+};
+
 // Categorize notification into organized buckets
 const getNotificationCategory = (n) => {
-  const text = `${n.title || ''} ${n.text || ''} ${n.message || ''}`.toLowerCase();
+  const text = `${n.title || ''} ${n.text || ''} ${n.message || ''} ${n.link || ''}`.toLowerCase();
+  if (text.includes('preventive') || text.includes('/preventive-calendar')) {
+    return 'preventive';
+  }
   if (text.includes('urgent') || text.includes('emergency') || text.includes('hazard') || text.includes('high risk')) {
     return 'urgent';
   }
-  if (text.includes('endorse') || text.includes('approval') || text.includes('approved') || text.includes('rejected') || text.includes('returned')) {
+  if (text.includes('endorse') || text.includes('approval') || text.includes('approved') || text.includes('rejected') || text.includes('returned') || text.includes('signed')) {
     return 'approvals';
   }
   if (text.includes('assigned') || text.includes('work order') || text.includes('dispatch') || text.includes('completed') || text.includes('repair') || text.includes('maintenance')) {
@@ -75,7 +76,7 @@ const getNotificationCategory = (n) => {
   return 'system';
 };
 
-export const NotificationsCenter = ({ onNavigateTab }) => {
+export const NotificationsCenter = ({ onNavigateTab, onBack, backLabel }) => {
   const {
     notifications,
     archivedNotifications,
@@ -83,18 +84,62 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
     markNotificationRead,
     archiveNotification,
     restoreNotification,
-    deleteNotification,
-    clearAllNotifications,
     setFocusedTicketRef,
+    ticketSearch: globalSearch = '',
   } = useData();
 
-  const { isCampusAdmin, isMaintenance, isFacultyOrStaff, isSupervisor } = useAuth();
+  const { isSuperAdmin, isCampusAdmin, isMaintenance, isFacultyOrStaff, isSupervisor } = useAuth();
+  const toastCtx = useOptionalToast();
+  const toast = toastCtx?.toast;
+
+  // In-section search (the top Navbar no longer owns a global search bar).
+  const [localSearch, setLocalSearch] = useState('');
+  const searchTerm = localSearch || globalSearch || '';
 
   const [activeFilter, setActiveFilter] = useState('all');
   const [viewMode, setViewMode] = useState('inbox');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [deleteTarget, setDeleteTarget] = useState(null);
-  const [isClearAllOpen, setIsClearAllOpen] = useState(false);
+  const [selectedNotif, setSelectedNotif] = useState(null);
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  const toggleSelectId = (id) => {
+    const key = String(id);
+    setSelectedIds((prev) => (prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]));
+  };
+
+  const exitSelection = () => {
+    setIsSelecting(false);
+    setSelectedIds([]);
+  };
+
+  const handleBulkAction = async () => {
+    if (selectedIds.length === 0) return;
+    setIsBulkProcessing(true);
+    let processed = 0;
+    try {
+      const ids = [...selectedIds];
+      for (const id of ids) {
+        const ok = viewMode === 'archived'
+          ? await restoreNotification(id, { skipUndo: true, silent: true })
+          : await archiveNotification(id, { skipUndo: true, silent: true });
+        if (ok) processed += 1;
+      }
+      if (processed > 0) {
+        toast?.(
+          viewMode === 'archived'
+            ? (processed === 1 ? '1 notification restored.' : `${processed} notifications restored.`)
+            : (processed === 1 ? '1 notification moved to archive.' : `${processed} notifications moved to archive.`),
+          'success'
+        );
+      }
+    } finally {
+      setIsBulkProcessing(false);
+      exitSelection();
+    }
+  };
 
   const safeNotifications = useMemo(() => {
     return (Array.isArray(notifications) ? notifications : [])
@@ -112,8 +157,10 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
     const urgent = safeNotifications.filter(n => getNotificationCategory(n) === 'urgent').length;
     const requests = safeNotifications.filter(n => getNotificationCategory(n) === 'requests').length;
     const approvals = safeNotifications.filter(n => getNotificationCategory(n) === 'approvals').length;
+    const preventive = safeNotifications.filter(n => getNotificationCategory(n) === 'preventive').length;
+    const reminders = safeNotifications.filter(n => isReminderNotification(n)).length;
     const archived = safeArchivedNotifications.length;
-    return { total, unread, urgent, requests, approvals, archived };
+    return { total, unread, urgent, requests, approvals, preventive, reminders, archived };
   }, [safeNotifications, safeArchivedNotifications]);
 
   const visibleNotifications = viewMode === 'archived' ? safeArchivedNotifications : safeNotifications;
@@ -125,6 +172,8 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
       if (activeFilter === 'urgent' && getNotificationCategory(n) !== 'urgent') return false;
       if (activeFilter === 'requests' && getNotificationCategory(n) !== 'requests') return false;
       if (activeFilter === 'approvals' && getNotificationCategory(n) !== 'approvals') return false;
+      if (activeFilter === 'preventive' && getNotificationCategory(n) !== 'preventive') return false;
+      if (activeFilter === 'reminders' && !isReminderNotification(n)) return false;
 
       // Search query
       if (searchTerm.trim()) {
@@ -136,63 +185,31 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
     });
   }, [visibleNotifications, activeFilter, searchTerm]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [activeFilter, viewMode, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredNotifications.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedNotifications = useMemo(() => {
+    const startIdx = (safePage - 1) * pageSize;
+    return filteredNotifications.slice(startIdx, startIdx + pageSize);
+  }, [filteredNotifications, safePage, pageSize]);
+
   // Navigate to ticket or relevant section
   const handleOpenTicket = (n) => {
     if (n.unread) markNotificationRead(n.id);
-    const link = String(n.link || '').toLowerCase();
-    const title = String(n.title || '').toLowerCase();
-    const text = String(n.text || n.message || '').toLowerCase();
-
-    // 1. Job request tickets (highest priority: if notification is about a ticket)
-    const ref = extractTicketRef(n);
-    if (ref) {
-      setFocusedTicketRef(ref);
-
-      let targetTab = 'job-requests';
-      if (isCampusAdmin) {
-        targetTab = 'campus-admin-dashboard';
-      } else if (isMaintenance) {
-        targetTab = 'tech-tasks';
-      } else if (isSupervisor && (title.includes('supervisor') || text.includes('endorse') || text.includes('supervisee'))) {
-        targetTab = 'supervisor-queue';
-      } else if (isFacultyOrStaff) {
-        targetTab = 'faculty-history';
-      }
-
-      if (onNavigateTab) onNavigateTab(targetTab);
-      return;
+    const { tab, ticketRef } = resolveNotificationTarget(n, {
+      isSuperAdmin,
+      isCampusAdmin,
+      isMaintenance,
+      isFacultyOrStaff,
+      isSupervisor,
+    });
+    if (ticketRef) {
+      setFocusedTicketRef(ticketRef);
     }
-
-    // 2. Messages / Chat
-    if (link.includes('/messages') || title.startsWith('new message') || title.startsWith('reply:') || text.includes('sent a direct message')) {
-      const msgTab = isFacultyOrStaff ? 'faculty-messages' : isMaintenance ? 'tech-messages' : 'communication-box';
-      if (onNavigateTab) onNavigateTab(msgTab);
-      return;
-    }
-
-    // 3. Supervisor Assignment
-    if (title.includes('supervisor assigned') || title.includes('supervisee assigned') || title.includes('supervision assigned') || (title.includes('supervisor') && (text.includes('assigned as your') || text.includes('assigned under your')))) {
-      const supTab = isSupervisor ? 'supervisor-queue' : 'settings';
-      if (onNavigateTab) onNavigateTab(supTab);
-      return;
-    }
-
-    // 4. User registration approval
-    if (link.includes('/users') || link.includes('registration') || title.includes('registration')) {
-      if (onNavigateTab) onNavigateTab('user-management');
-      return;
-    }
-
-    // 5. Preventive maintenance schedule
-    if (link.includes('preventive') || title.includes('preventive') || title.includes('schedule')) {
-      const calTab = isMaintenance ? 'tech-calendar' : 'preventive-calendar';
-      if (onNavigateTab) onNavigateTab(calTab);
-      return;
-    }
-
-    // Fallback: default role view
-    const defaultTab = isCampusAdmin ? 'campus-admin-dashboard' : isMaintenance ? 'tech-tasks' : isFacultyOrStaff ? 'faculty-history' : 'job-requests';
-    if (onNavigateTab) onNavigateTab(defaultTab);
+    if (onNavigateTab) onNavigateTab(tab);
   };
 
   const getCategoryStyles = (category, isUrgent) => {
@@ -232,11 +249,23 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
         iconColor: '#ffffff'
       };
     }
+    if (category === 'preventive') {
+      return {
+        bg: '#fffbeb',
+        border: '#fde68a',
+        text: '#b45309',
+        badgeBg: '#fef3c7',
+        badgeColor: '#92400e',
+        icon: Calendar,
+        iconBg: '#d97706',
+        iconColor: '#ffffff'
+      };
+    }
     return {
-      bg: '#f8fafc',
+      bg: 'var(--bg-sunken)',
       border: '#e2e8f0',
       text: '#475569',
-      badgeBg: '#f1f5f9',
+      badgeBg: 'var(--bg-sunken)',
       badgeColor: '#475569',
       icon: Bell,
       iconBg: '#64748b',
@@ -250,33 +279,9 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
       <PageHeader
         breadcrumbs={['Communications', 'Notifications']}
         title="Notifications"
-        description="Real-time alerts, maintenance dispatches, and workflow notifications."
-        action={
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {viewMode === 'inbox' && counts.unread > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={markAllNotificationsRead}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '600' }}
-              >
-                <CheckCheck size={15} color="#001f9c" />
-                Mark all read
-              </button>
-            )}
-            {viewMode === 'inbox' && counts.total > 0 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setIsClearAllOpen(true)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#b91c1c', borderColor: '#fca5a5' }}
-              >
-                <Trash2 size={15} />
-                Clear all
-              </button>
-            )}
-          </div>
-        }
+        description="Request updates, assignments, and schedule alerts."
+        onBack={onBack}
+        backLabel={backLabel}
       />
 
       {/* Filter Tabs & Search Bar Card */}
@@ -292,7 +297,7 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
         }}>
           <button
             type="button"
-            onClick={() => { setViewMode('inbox'); setActiveFilter('all'); }}
+            onClick={() => { setViewMode('inbox'); setActiveFilter('all'); exitSelection(); }}
             style={{
               padding: '7px 14px',
               borderRadius: '8px',
@@ -315,7 +320,7 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
           </button>
           <button
             type="button"
-            onClick={() => { setViewMode('archived'); setActiveFilter('all'); }}
+            onClick={() => { setViewMode('archived'); setActiveFilter('all'); exitSelection(); }}
             style={{
               padding: '7px 14px',
               borderRadius: '8px',
@@ -336,11 +341,30 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
               {counts.archived}
             </span>
           </button>
-          {viewMode === 'archived' && (
-            <span style={{ marginLeft: 'auto', fontSize: '12px', color: '#64748b' }}>
-              Archived notifications are hidden from the inbox and unread badge.
-            </span>
-          )}
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {viewMode === 'inbox' && counts.unread > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={markAllNotificationsRead}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
+              >
+                <CheckCheck size={15} color="currentColor" />
+                Mark all read
+              </button>
+            )}
+            {!isSelecting && filteredNotifications.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => { setIsSelecting(true); setSelectedIds([]); }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
+              >
+                <CheckSquare size={14} />
+                Select
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{
@@ -352,165 +376,159 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
         }}>
           {/* Category Filter Pills */}
           {viewMode === 'inbox' && (
-          <div style={{ display: 'inline-flex', background: 'var(--bg-sunken)', padding: '4px', borderRadius: '10px', gap: '4px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              onClick={() => setActiveFilter('all')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12.5px',
-                fontWeight: activeFilter === 'all' ? '700' : '500',
-                background: activeFilter === 'all' ? '#001f9c' : 'transparent',
-                color: activeFilter === 'all' ? '#ffffff' : '#475569',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              All Notifications
-              <span style={{
-                fontSize: '11px',
-                padding: '1px 6px',
-                borderRadius: '8px',
-                background: activeFilter === 'all' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
-                color: activeFilter === 'all' ? '#ffffff' : '#64748b',
-                fontWeight: '700'
-              }}>
-                {counts.total}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveFilter('unread')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12.5px',
-                fontWeight: activeFilter === 'unread' ? '700' : '500',
-                background: activeFilter === 'unread' ? '#001f9c' : 'transparent',
-                color: activeFilter === 'unread' ? '#ffffff' : '#475569',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              Unread
-              {counts.unread > 0 && (
-                <span style={{
-                  fontSize: '11px',
-                  padding: '1px 6px',
-                  borderRadius: '8px',
-                  background: activeFilter === 'unread' ? '#ef4444' : '#fee2e2',
-                  color: activeFilter === 'unread' ? '#ffffff' : '#dc2626',
-                  fontWeight: '700'
-                }}>
-                  {counts.unread}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveFilter('urgent')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12.5px',
-                fontWeight: activeFilter === 'urgent' ? '700' : '500',
-                background: activeFilter === 'urgent' ? '#001f9c' : 'transparent',
-                color: activeFilter === 'urgent' ? '#ffffff' : '#475569',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              Urgent &amp; Emergencies
-              {counts.urgent > 0 && (
-                <span style={{
-                  fontSize: '11px',
-                  padding: '1px 6px',
-                  borderRadius: '8px',
-                  background: activeFilter === 'urgent' ? 'rgba(255,255,255,0.25)' : '#fee2e2',
-                  color: activeFilter === 'urgent' ? '#ffffff' : '#b91c1c',
-                  fontWeight: '700'
-                }}>
-                  {counts.urgent}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveFilter('requests')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12.5px',
-                fontWeight: activeFilter === 'requests' ? '700' : '500',
-                background: activeFilter === 'requests' ? '#001f9c' : 'transparent',
-                color: activeFilter === 'requests' ? '#ffffff' : '#475569',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              Work Orders &amp; Dispatches
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveFilter('approvals')}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12.5px',
-                fontWeight: activeFilter === 'approvals' ? '700' : '500',
-                background: activeFilter === 'approvals' ? '#001f9c' : 'transparent',
-                color: activeFilter === 'approvals' ? '#ffffff' : '#475569',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              Approvals &amp; Reviews
-            </button>
-          </div>
-          )}
-
-          {/* Search Input */}
-          <div style={{ position: 'relative', width: '280px', minWidth: '220px' }}>
-            <Search size={15} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search notifications..."
-              className="form-input"
-              style={{ paddingLeft: '32px', paddingRight: searchTerm ? '28px' : '10px', height: '34px', fontSize: '12.5px', borderRadius: '8px' }}
-            />
-            {searchTerm && (
+            <div style={{ display: 'inline-flex', background: 'var(--bg-sunken)', padding: '4px', borderRadius: '10px', gap: '4px', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={() => setSearchTerm('')}
-                aria-label="Clear search"
-                style={{ position: 'absolute', right: '8px', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8', display: 'flex', alignItems: 'center' }}
+                onClick={() => setActiveFilter('all')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'all' ? '700' : '500',
+                  background: activeFilter === 'all' ? '#001f9c' : 'transparent',
+                  color: activeFilter === 'all' ? '#ffffff' : '#475569',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
               >
-                <X size={14} />
+                All Notifications
+                <span style={{
+                  fontSize: '11px',
+                  padding: '1px 6px',
+                  borderRadius: '8px',
+                  background: activeFilter === 'all' ? 'rgba(255,255,255,0.25)' : '#e2e8f0',
+                  color: activeFilter === 'all' ? '#ffffff' : '#64748b',
+                  fontWeight: '700'
+                }}>
+                  {counts.total}
+                </span>
               </button>
-            )}
-          </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilter('unread')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'unread' ? '700' : '500',
+                  background: activeFilter === 'unread' ? '#001f9c' : 'transparent',
+                  color: activeFilter === 'unread' ? '#ffffff' : '#475569',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                Unread
+                {counts.unread > 0 && (
+                  <span style={{
+                    fontSize: '11px',
+                    padding: '1px 6px',
+                    borderRadius: '8px',
+                    background: activeFilter === 'unread' ? '#ef4444' : '#fee2e2',
+                    color: activeFilter === 'unread' ? '#ffffff' : '#dc2626',
+                    fontWeight: '700'
+                  }}>
+                    {counts.unread}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilter('requests')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'requests' ? '700' : '500',
+                  background: activeFilter === 'requests' ? '#001f9c' : 'transparent',
+                  color: activeFilter === 'requests' ? '#ffffff' : '#475569',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                Requests &amp; Repairs
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilter('approvals')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'approvals' ? '700' : '500',
+                  background: activeFilter === 'approvals' ? '#001f9c' : 'transparent',
+                  color: activeFilter === 'approvals' ? '#ffffff' : '#475569',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                Approvals &amp; Reviews
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilter('preventive')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'preventive' ? '700' : '500',
+                  background: activeFilter === 'preventive' ? '#d97706' : 'transparent',
+                  color: activeFilter === 'preventive' ? '#ffffff' : '#b45309',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                Preventive Due {counts.preventive > 0 && `(${counts.preventive})`}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilter('reminders')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: activeFilter === 'reminders' ? '700' : '500',
+                  background: activeFilter === 'reminders' ? '#0f766e' : 'transparent',
+                  color: activeFilter === 'reminders' ? '#ffffff' : '#0f766e',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                Reminders {counts.reminders > 0 && `(${counts.reminders})`}
+              </button>
+            </div>
+          )}
+
+          {/* Search within inbox / archived notifications */}
+          <ListSearchField
+            value={localSearch}
+            onChange={setLocalSearch}
+            placeholder="Search notifications…"
+            ariaLabel="Search notifications"
+            style={{ flex: '1 1 220px', maxWidth: '320px', marginLeft: 'auto' }}
+          />
         </div>
       </div>
 
@@ -545,8 +563,34 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
             </div>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {filteredNotifications.map((n, idx) => {
+          <>
+          {isSelecting && (() => {
+            const visibleKeys = filteredNotifications.map((n) => String(n.id));
+            const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedIds.includes(k));
+            return (
+              <div style={{ padding: '12px 16px 0 16px' }}>
+                <SelectionActionBar
+                  selectedCount={selectedIds.length}
+                  totalVisible={visibleKeys.length}
+                  allVisibleSelected={allVisibleSelected}
+                  onToggleSelectAll={() => {
+                    if (allVisibleSelected) {
+                      setSelectedIds((prev) => prev.filter((k) => !visibleKeys.includes(k)));
+                    } else {
+                      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleKeys])));
+                    }
+                  }}
+                  onAction={handleBulkAction}
+                  onCancel={exitSelection}
+                  actionLabel={viewMode === 'archived' ? 'Restore' : 'Archive'}
+                  actionVariant={viewMode === 'archived' ? 'restore' : 'archive'}
+                  isBusy={isBulkProcessing}
+                />
+              </div>
+            );
+          })()}
+          <div className="notif-center-list">
+            {pagedNotifications.map((n, idx) => {
               const category = getNotificationCategory(n);
               const title = String(n.title || 'Notification');
               const body = String(n.text ?? n.message ?? '');
@@ -554,26 +598,42 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
               const ref = extractTicketRef(n);
               const styles = getCategoryStyles(category, isUrgent);
               const CategoryIcon = styles.icon;
+              const rowKey = String(n.id);
+              const isChecked = selectedIds.includes(rowKey);
 
               return (
                 <div
                   key={n.id || `notif-${idx}`}
-                  className="notif-center-row"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    justifyContent: 'space-between',
-                    padding: '16px 24px',
-                    borderBottom: idx < filteredNotifications.length - 1 ? '1px solid var(--border-subtle, #e2e8f0)' : 'none',
-                    background: n.unread ? 'var(--primary-light, #edf3ff)' : 'var(--bg-card, #ffffff)',
-                    transition: 'background 0.15s ease',
-                    gap: '16px'
+                  className={`notif-center-row ${n.unread ? 'is-unread' : 'is-read'}${isChecked ? ' selection-row-selected' : ''}`}
+                  onClick={() => {
+                    if (isSelecting) {
+                      toggleSelectId(rowKey);
+                      return;
+                    }
+                    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                      if (viewMode === 'inbox' && n.unread) markNotificationRead(n.id);
+                      setSelectedNotif(n);
+                    } else if (viewMode === 'inbox') {
+                      handleOpenTicket(n);
+                    }
                   }}
-                  onMouseEnter={(e) => { e.currentTarget.style.background = n.unread ? 'var(--primary-surface, #dfe9ff)' : 'var(--bg-hover, #cdd4e2)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = n.unread ? 'var(--primary-light, #edf3ff)' : 'var(--bg-card, #ffffff)'; }}
+                  style={{
+                    cursor: 'pointer'
+                  }}
                 >
-                  {/* Left Icon & Body */}
+                  {/* Left Checkbox (when selecting) + Icon & Body */}
                   <div className="notif-center-main" style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', flex: 1, minWidth: 0 }}>
+                    {isSelecting && (
+                      <input
+                        type="checkbox"
+                        className="selection-checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectId(rowKey)}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Select notification ${title}`}
+                        style={{ marginTop: '10px' }}
+                      />
+                    )}
                     <div style={{
                       width: '38px',
                       height: '38px',
@@ -604,24 +664,11 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
                         )}
                         <span style={{
                           fontSize: '14px',
-                          fontWeight: n.unread ? '800' : '700',
-                          color: isUrgent ? '#991b1b' : '#0f172a'
+                          fontWeight: n.unread ? '800' : '600',
+                          color: n.unread ? '#0f172a' : '#475569'
                         }}>
                           {title}
                         </span>
-
-                        {isUrgent && (
-                          <span style={{
-                            fontSize: '10.5px',
-                            fontWeight: '700',
-                            padding: '1px 7px',
-                            borderRadius: '6px',
-                            background: '#fee2e2',
-                            color: '#b91c1c'
-                          }}>
-                            URGENT
-                          </span>
-                        )}
 
                         {ref && (
                           <span style={{
@@ -641,7 +688,7 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
 
                       <div style={{
                         fontSize: '13px',
-                        color: '#475569',
+                        color: n.unread ? '#334155' : '#64748b',
                         lineHeight: 1.45,
                         wordBreak: 'break-word',
                         marginBottom: '6px'
@@ -665,12 +712,16 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
                   </div>
 
                   {/* Right Action Buttons */}
-                  <div className="notif-center-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginTop: '2px' }}>
-                    {viewMode === 'inbox' && (
+                  {viewMode === 'inbox' && (
+                    <div
+                      className="notif-center-actions"
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginTop: '2px' }}
+                    >
                       <button
                         type="button"
                         onClick={() => handleOpenTicket(n)}
-                        className={`btn btn-sm notif-view-btn ${ref ? 'btn-primary' : 'btn-secondary'}`}
+                        className={`btn btn-sm notif-view-btn ${ref ? 'btn-primary' : 'btn-outline-primary'}`}
                         style={{
                           fontSize: '12px',
                           padding: '5px 12px',
@@ -685,91 +736,104 @@ export const NotificationsCenter = ({ onNavigateTab }) => {
                         <span>{ref ? 'View Request' : 'Open Details'}</span>
                         <ArrowRight size={13} />
                       </button>
-                    )}
-
-                    {viewMode === 'inbox' && n.unread ? (
-                      <button
-                        type="button"
-                        onClick={() => markNotificationRead(n.id)}
-                        className="btn btn-secondary btn-sm"
-                        title="Mark as read"
-                        style={{ padding: '6px 8px', color: '#001f9c' }}
-                      >
-                        <CheckCheck size={14} />
-                      </button>
-                    ) : null}
-
-                    {viewMode === 'archived' ? (
-                      <button
-                        type="button"
-                        onClick={() => restoreNotification(n.id)}
-                        className="btn btn-secondary btn-sm"
-                        title="Restore notification to the inbox"
-                        style={{ padding: '6px 8px', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                      >
-                        <RotateCcw size={14} />
-                        Restore
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => archiveNotification(n.id)}
-                        className="btn btn-secondary btn-sm"
-                        title="Archive notification"
-                        style={{ padding: '6px 8px', color: '#64748b' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.color = '#001f9c'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; }}
-                      >
-                        <Archive size={14} />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(n)}
-                      className="btn btn-secondary btn-sm"
-                      title="Delete notification permanently"
-                      style={{ padding: '6px 8px', color: '#94a3b8' }}
-                      onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.color = '#94a3b8'; }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
+          <Pagination
+            page={safePage}
+            pageSize={pageSize}
+            totalItems={filteredNotifications.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+          />
+          </>
         )}
       </div>
 
-      {/* Delete Single Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={() => {
-          if (deleteTarget) deleteNotification(deleteTarget.id);
-          setDeleteTarget(null);
-        }}
-        title="Delete Notification?"
-        message="Are you sure you want to delete this notification record?"
-        confirmLabel="Delete"
-        variant="danger"
-      />
-
-      {/* Clear All Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={isClearAllOpen}
-        onClose={() => setIsClearAllOpen(false)}
-        onConfirm={() => {
-          clearAllNotifications();
-          setIsClearAllOpen(false);
-        }}
-        title="Clear All Notifications?"
-        message="Are you sure you want to clear all your notification records? This action cannot be undone."
-        confirmLabel="Clear All"
-        variant="danger"
-      />
+      {/* Mobile Notification Reader Overlay */}
+      {selectedNotif && (() => {
+        const title = String(selectedNotif.title || 'Notification');
+        const body = String(selectedNotif.text ?? selectedNotif.message ?? '');
+        const ref = extractTicketRef(selectedNotif);
+        return (
+          <Modal
+            isOpen
+            onClose={() => setSelectedNotif(null)}
+            title={title}
+            subtitle={formatNotificationDate(selectedNotif.created_at || selectedNotif.time || selectedNotif.date)}
+            maxWidth="480px"
+            footer={
+              <>
+                {viewMode === 'inbox' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      const target = selectedNotif;
+                      setSelectedNotif(null);
+                      handleOpenTicket(target);
+                    }}
+                  >
+                    <span>{ref ? 'View Request' : 'Open Details'}</span>
+                    <ArrowRight size={13} />
+                  </button>
+                )}
+                {viewMode === 'archived' ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      restoreNotification(selectedNotif.id);
+                      setSelectedNotif(null);
+                    }}
+                  >
+                    <RotateCcw size={13} /> Restore
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-archive btn-sm"
+                    onClick={() => {
+                      archiveNotification(selectedNotif.id);
+                      setSelectedNotif(null);
+                    }}
+                  >
+                    <Archive size={13} /> Archive
+                  </button>
+                )}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedNotif(null)}>
+                  Close
+                </button>
+              </>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {ref && (
+                <div>
+                  <span style={{ fontSize: '11.5px', fontWeight: '700', padding: '2px 8px', borderRadius: '6px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #dbeafe', fontFamily: 'monospace' }}>
+                    {ref}
+                  </span>
+                </div>
+              )}
+              <div style={{ fontSize: '13.5px', color: '#1e293b', lineHeight: 1.55, wordBreak: 'break-word', padding: '12px', borderRadius: '10px', background: 'var(--bg-sunken)', border: '1px solid var(--border-subtle, #e2e8f0)' }}>
+                {body || 'No additional message body.'}
+              </div>
+              {(selectedNotif.created_at || selectedNotif.time) && (
+                <div style={{ fontSize: '11.5px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Clock size={12} />
+                  <span>{String(selectedNotif.created_at || selectedNotif.time).slice(0, 19).replace('T', ' ')}</span>
+                </div>
+              )}
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 };

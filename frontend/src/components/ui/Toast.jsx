@@ -1,116 +1,109 @@
 import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { CheckCircle2, AlertCircle, Info, X, RotateCcw } from 'lucide-react';
 
 const ToastContext = createContext(null);
 
 const TONE = {
-  success: { Icon: CheckCircle2, bg: '#ecfdf5', border: '#a7f3d0', color: '#047857' },
-  error: { Icon: AlertCircle, bg: '#fef2f2', border: '#fecaca', color: '#b91c1c' },
-  info: { Icon: Info, bg: '#eff6ff', border: '#bfdbfe', color: '#1d4ed8' },
+  success: { Icon: CheckCircle2, iconColor: '#34d399' },
+  error: { Icon: AlertCircle, iconColor: '#f87171' },
+  info: { Icon: Info, iconColor: '#60a5fa' },
 };
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const idRef = useRef(0);
+  const timerRef = useRef(null);
 
   const dismiss = useCallback((id) => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
   const toast = useCallback((message, tone = 'success', opts = {}) => {
     const id = ++idRef.current;
-    setToasts(prev => [
-      ...prev.slice(-3),
+    const normalizedTone = TONE[tone] ? tone : 'info';
+    const cleanMsg = String(message || '').trim();
+    if (!cleanMsg) return id;
+
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+
+    // Standard single-snackbar behavior: latest message replaces any previous toast
+    setToasts([
       {
         id,
-        message,
-        tone: TONE[tone] ? tone : 'info',
+        message: cleanMsg,
+        tone: normalizedTone,
         actionLabel: opts.actionLabel || null,
         onAction: typeof opts.onAction === 'function' ? opts.onAction : null,
       },
     ]);
+
     if (opts.duration !== 0) {
-      setTimeout(() => dismiss(id), opts.duration || (opts.onAction ? 8000 : 4000));
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setToasts(prev => prev.filter(t => t.id !== id));
+      }, opts.duration || (opts.onAction ? 8000 : 3500));
     }
     return id;
-  }, [dismiss]);
+  }, []);
+
+  const toastNode = toasts.length > 0 ? (
+    <div
+      className="toast-container"
+      aria-live="polite"
+      aria-atomic="false"
+    >
+      {toasts.map(t => {
+        const tone = TONE[t.tone];
+        return (
+          <div
+            key={t.id}
+            role={t.tone === 'error' ? 'alert' : 'status'}
+            className="toast-snackbar"
+          >
+            <tone.Icon size={17} color={tone.iconColor} style={{ flexShrink: 0 }} />
+            <span className="toast-snackbar-msg">{t.message}</span>
+            {t.actionLabel && t.onAction && (
+              <button
+                type="button"
+                className="toast-snackbar-action"
+                onClick={() => {
+                  const fn = t.onAction;
+                  dismiss(t.id);
+                  fn();
+                }}
+              >
+                {/^undo$/i.test(t.actionLabel) && <RotateCcw size={12} aria-hidden="true" />}
+                <span>{t.actionLabel}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="toast-snackbar-close"
+              onClick={() => dismiss(t.id)}
+              aria-label="Dismiss notification"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
 
   return (
     <ToastContext.Provider value={{ toast, dismiss }}>
       {children}
-      <div
-        aria-live="polite"
-        aria-atomic="false"
-        style={{
-          position: 'fixed',
-          right: '16px',
-          bottom: '16px',
-          zIndex: 9999,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '8px',
-          width: 'min(360px, calc(100vw - 32px))',
-        }}
-      >
-        {toasts.map(t => {
-          const tone = TONE[t.tone];
-          return (
-            <div
-              key={t.id}
-              role={t.tone === 'error' ? 'alert' : 'status'}
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '10px',
-                background: tone.bg,
-                border: `1px solid ${tone.border}`,
-                borderRadius: '8px',
-                boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.18)',
-                padding: '12px 14px',
-                color: tone.color,
-                fontSize: '13.5px',
-                fontWeight: '500',
-                lineHeight: 1.45,
-              }}
-            >
-              <tone.Icon size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
-              <span style={{ flex: 1, minWidth: 0 }}>{t.message}</span>
-              {t.actionLabel && t.onAction && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fn = t.onAction;
-                    dismiss(t.id);
-                    fn();
-                  }}
-                  style={{
-                    background: '#071746',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '6px',
-                    padding: '4px 10px',
-                    fontSize: '12px',
-                    fontWeight: '700',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                    marginTop: '-1px',
-                  }}
-                >
-                  {t.actionLabel}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => dismiss(t.id)}
-                aria-label="Dismiss notification"
-                style={{ background: 'none', border: 'none', color: tone.color, cursor: 'pointer', padding: '2px', display: 'flex' }}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
+      {typeof document !== 'undefined' && toastNode
+        ? createPortal(toastNode, document.body)
+        : toastNode}
     </ToastContext.Provider>
   );
 }

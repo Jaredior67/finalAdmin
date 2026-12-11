@@ -54,7 +54,7 @@ async function main() {
         department: 'College of Arts and Sciences',
         academicRank: 'Instructor I',
         gender: 'Female',
-        contactNumber: '+63 917 111 2222'
+        contactNumber: '09171112222'
       })
     });
 
@@ -80,7 +80,7 @@ async function main() {
         office: 'Office of the Registrar',
         academicRank: 'Administrative Officer II',
         gender: 'Male',
-        contactNumber: '+63 917 333 4444'
+        contactNumber: '09173334444'
       })
     });
 
@@ -105,7 +105,7 @@ async function main() {
         role: 'maintenance',
         specialization: 'Electrical & HVAC',
         gender: 'Male',
-        contactNumber: '+63 917 555 6666'
+        contactNumber: '09175556666'
       })
     });
 
@@ -162,7 +162,7 @@ async function main() {
       headers: { Authorization: `Bearer ${facultyToken}` },
       body: JSON.stringify({
         academicRank: 'Instructor II',
-        contactNumber: '+63 917 999 8888'
+        contactNumber: '09179998888'
       })
     });
 

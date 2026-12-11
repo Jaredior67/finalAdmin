@@ -1,7 +1,16 @@
 import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 import { Modal } from './Modal';
 
+/**
+ * System-style confirmation popup: no header band, an icon with the question,
+ * the explanation, a divider and right-aligned actions — the layout other
+ * systems use for sign-out / archive / delete confirms.
+ *
+ * The card is opened without a Modal title band on purpose (a titled band would
+ * leave an empty strip above the icon), so `label` keeps the dialog announced
+ * to screen readers.
+ */
 export const ConfirmDialog = ({
   isOpen,
   onClose,
@@ -11,40 +20,41 @@ export const ConfirmDialog = ({
   confirmText = 'Confirm',
   cancelText = 'Cancel',
   isDanger = false,
-  isLoading = false
+  isLoading = false,
+  className = ''
 }) => {
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="" maxWidth="440px">
-      <div style={{ textAlign: 'center', padding: '8px 4px 16px 4px' }}>
-        <div style={{
-          width: '52px',
-          height: '52px',
-          borderRadius: '50%',
-          background: isDanger ? '#fef2f2' : '#fffbeb',
-          color: isDanger ? '#dc2626' : '#d97706',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginBottom: '16px'
-        }}>
-          <AlertTriangle size={28} />
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      label={title}
+      maxWidth="380px"
+      className={`confirm-modal${className ? ` ${className}` : ''}`}
+    >
+      <div className="confirm-dialog-content">
+        <button
+          type="button"
+          className="confirm-dialog-close"
+          onClick={onClose}
+          aria-label="Close dialog"
+          disabled={isLoading}
+        >
+          <X size={16} />
+        </button>
+
+        <div className={`confirm-dialog-icon${isDanger ? ' confirm-dialog-icon--danger' : ''}`} aria-hidden="true">
+          <AlertTriangle size={22} />
         </div>
 
-        <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: '0 0 8px 0' }}>
-          {title}
-        </h3>
+        <h3 className="confirm-dialog-title">{title}</h3>
+        <p className="confirm-dialog-message">{message}</p>
 
-        <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: '1.5', margin: '0 0 24px 0' }}>
-          {message}
-        </p>
-
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <div className="confirm-dialog-actions">
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-outline-primary"
             onClick={onClose}
             disabled={isLoading}
-            style={{ flex: 1, padding: '10px 16px', borderRadius: '8px', fontSize: '13.5px', fontWeight: '600' }}
           >
             {cancelText}
           </button>
@@ -54,19 +64,8 @@ export const ConfirmDialog = ({
             className={isDanger ? 'btn btn-danger' : 'btn btn-primary'}
             onClick={onConfirm}
             disabled={isLoading}
-            style={{
-              flex: 1,
-              padding: '10px 16px',
-              borderRadius: '8px',
-              fontSize: '13.5px',
-              fontWeight: '700',
-              background: isDanger ? '#dc2626' : '#071746',
-              color: '#ffffff',
-              border: 'none',
-              cursor: 'pointer'
-            }}
           >
-            {isLoading ? 'Processing...' : confirmText}
+            {isLoading ? 'Processing…' : confirmText}
           </button>
         </div>
       </div>

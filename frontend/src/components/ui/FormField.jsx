@@ -1,4 +1,11 @@
 import React, { useId } from 'react';
+import { capitalizeFirstLetter, capitalizeWords } from '../../utils/inputValidation';
+
+function applyAutoCap(value, autoCap) {
+  if (autoCap === 'words') return capitalizeWords(value);
+  if (autoCap === 'sentence') return capitalizeFirstLetter(value);
+  return value;
+}
 
 /**
  * FormField — label-above-field wrapper with hint and error slots.
@@ -43,12 +50,34 @@ export function FormField({ label, required = false, hint = null, error = null, 
   );
 }
 
-export function TextInput({ className = '', value, ...props }) {
-  return <input type="text" value={value ?? ''} {...props} className={`form-input${className ? ` ${className}` : ''}`} />;
+export function TextInput({ className = '', value, autoCap = 'none', onChange, ...props }) {
+  const handleChange = (e) => {
+    if (!onChange) return;
+    if (autoCap !== 'none' && e?.target) {
+      const transformed = applyAutoCap(e.target.value, autoCap);
+      if (transformed !== e.target.value) {
+        onChange({ ...e, target: { ...e.target, value: transformed } });
+        return;
+      }
+    }
+    onChange(e);
+  };
+  return <input type="text" value={value ?? ''} onChange={handleChange} {...props} className={`form-input${className ? ` ${className}` : ''}`} />;
 }
 
-export function TextArea({ className = '', value, ...props }) {
-  return <textarea value={value ?? ''} {...props} className={`form-textarea${className ? ` ${className}` : ''}`} />;
+export function TextArea({ className = '', value, autoCap = 'none', onChange, ...props }) {
+  const handleChange = (e) => {
+    if (!onChange) return;
+    if (autoCap !== 'none' && e?.target) {
+      const transformed = applyAutoCap(e.target.value, autoCap);
+      if (transformed !== e.target.value) {
+        onChange({ ...e, target: { ...e.target, value: transformed } });
+        return;
+      }
+    }
+    onChange(e);
+  };
+  return <textarea value={value ?? ''} onChange={handleChange} {...props} className={`form-textarea${className ? ` ${className}` : ''}`} />;
 }
 
 export function SelectInput({ className = '', value, ...props }) {

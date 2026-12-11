@@ -39,7 +39,7 @@ export const AdminGuard = ({ children }) => {
           </h2>
           
           <p className="access-denied-desc">
-            Reserved for PDAS Administrator accounts.
+            Reserved for PDAS Director accounts.
           </p>
 
           <div className="current-role-badge-box">
@@ -68,7 +68,7 @@ export const AdminGuard = ({ children }) => {
               onClick={() => loginAsAdmin()}
             >
               <UserCheck size={18} />
-              Switch to PDAS Director (Admin)
+              Switch to PDAS Director
             </button>
             
             <button 
@@ -78,7 +78,7 @@ export const AdminGuard = ({ children }) => {
               onClick={() => setIsLoginModalOpen(true)}
             >
               <LogIn size={18} />
-              Sign In with Other Admin Credentials
+              Sign In with Other PDAS Director Credentials
             </button>
           </div>
 

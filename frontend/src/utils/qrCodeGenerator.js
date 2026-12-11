@@ -3,9 +3,13 @@ import QRCode from 'qrcode';
 /** Resolve CJS/ESM interop for the `qrcode` library across Node and Vite builds. */
 const getQrLib = () => (QRCode?.create ? QRCode : QRCode?.default);
 
+const QR_MODEL_CACHE_LIMIT = 500;
+const qrModelCache = new Map();
+
 /**
  * Build a deterministic, ISO/IEC 18004 QR SVG path model synchronously.
- * Merges horizontally adjacent dark modules per row for compact, crisp SVGs.
+ * Merges horizontally adjacent dark modules per row for compact, crisp SVGs,
+ * and caches results so re-renders never re-compute matrices.
  *
  * @param {string} value
  * @param {{ level?: 'L'|'M'|'Q'|'H', margin?: number }} [options]
@@ -14,6 +18,10 @@ const getQrLib = () => (QRCode?.create ? QRCode : QRCode?.default);
 export function buildQrSvgModel(value, { level = 'M', margin = 2 } = {}) {
   const text = String(value || '').trim();
   if (!text) return null;
+
+  const cacheKey = `${level}|${Number(margin) || 0}|${text}`;
+  const cached = qrModelCache.get(cacheKey);
+  if (cached) return cached;
 
   try {
     const lib = getQrLib();
@@ -42,12 +50,18 @@ export function buildQrSvgModel(value, { level = 'M', margin = 2 } = {}) {
       }
     }
 
-    return {
+    const model = {
       viewSize: size + quiet * 2,
       pathData: runs.join(''),
       moduleCount: size,
       version: qr.version
     };
+    if (qrModelCache.size >= QR_MODEL_CACHE_LIMIT) {
+      const oldestKey = qrModelCache.keys().next().value;
+      if (oldestKey !== undefined) qrModelCache.delete(oldestKey);
+    }
+    qrModelCache.set(cacheKey, model);
+    return model;
   } catch {
     return null;
   }

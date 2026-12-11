@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { FormField, TextArea } from '../ui/FormField';
+import { capitalizeFirstLetter } from '../../utils/inputValidation';
 import {
   clampWords,
   countWords,
@@ -26,6 +27,7 @@ export const LimitedTextArea = ({
   error,
   required = false,
   disabled = false,
+  autoCap = 'sentence',
   style,
   ...rest
 }) => {
@@ -36,7 +38,8 @@ export const LimitedTextArea = ({
   const remaining = limit - count;
 
   const handleChange = (e) => {
-    const raw = e.target.value;
+    const rawVal = e.target.value;
+    const raw = autoCap === 'sentence' ? capitalizeFirstLetter(rawVal) : rawVal;
     if (countWords(raw) > limit) {
       setOverLimit(true);
       const clamped = clampWords(raw, limit);

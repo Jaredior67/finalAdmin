@@ -22,7 +22,7 @@
  *
  * missingApprovalFor() is the second half of that guarantee: TRANSITIONS says
  * which statuses may follow which, missingApprovalFor() says which of the three
- * approvals (Immediate Supervisor, System Administrator, Campus Administrator)
+ * approvals (Immediate Supervisor, PDAS Director, Campus Administrator)
  * must already be on record before that step is allowed. Without it, a single
  * privileged caller could walk a request through every level by calling the
  * generic endpoint three times.
@@ -34,22 +34,23 @@ export const TRANSITIONS = {
   // driven by this exact string, so it must match what the app writes.
   'Pending Supervisor Approval': ['Under Review', 'Returned', 'Pending', 'On Hold'],
   'Pending': ['Under Review', 'Returned', 'Rejected', 'On Hold'],
-  'Under Review': ['Pending Final Approval', 'Awaiting Signatures', 'Returned', 'Rejected', 'On Hold'],
+  'Under Review': ['For Verification', 'Pending Final Approval', 'Awaiting Signatures', 'Returned', 'Rejected', 'On Hold'],
+  'For Verification': ['Under Review', 'On Hold', 'Returned', 'Rejected'],
   /* 'Awaiting Signatures' deliberately does NOT lead to 'Approved'. It used to,
-     which meant confirming the wet-ink hardcopy skipped the Approver's final
+     which meant confirming the wet-ink hardcopy skipped the Campus Administrator's final
      approval entirely (and approver-action would accept it too, because it only
      consults this map). It now funnels into 'Pending Final Approval' where the
      Campus Administrator must still act. */
   'Awaiting Signatures': ['Pending Final Approval', 'Returned', 'Rejected', 'On Hold'],
-  /* 'Under Review' is listed here so an Approver's DECLINE can hand the request
-     back to the System Administrator: the manuscript requires the return to
+  /* 'Under Review' is listed here so an Campus Administrator's DECLINE can hand the request
+     back to the PDAS Director: the manuscript requires the return to
      travel through the PDAS office rather than jumping straight to the
      requester. */
   'Pending Final Approval': ['Approved', 'Returned', 'Rejected', 'Under Review', 'On Hold'],
   'Approved': ['Ongoing', 'On Hold', 'Returned'],
   'Ongoing': ['Completed', 'On Hold', 'Returned'],
-  // An admin may put work on hold and later release it.
-  'On Hold': ['Ongoing', 'Rejected'],
+  // An admin may put work on hold and later release it or send it to another verifier.
+  'On Hold': ['For Verification', 'Under Review', 'Ongoing', 'Rejected'],
   /* 'Returned for Revision' — what a supervisor/admin return produces. Unlike
      'Rejected' it is NOT terminal: the requester revises and the request goes
      back to 'Pending'. 'Rejected' stays terminal for an outright refusal. */
@@ -127,7 +128,7 @@ export function isSelfApproval(user, row, target) {
 
 /** The refusal returned when someone attempts to approve their own request. */
 export const SELF_APPROVAL_MESSAGE =
-  'This request was filed by you, so you cannot approve it. A different PDAS Administrator or the Campus Administrator (Approver) must record this approval.';
+  'This request was filed by you, so you cannot approve it. A different PDAS Director or the Campus Administrator must record this approval.';
 
 /** Visibility / IDOR guard. */
 export function canViewTicket(user, row) {
@@ -144,7 +145,9 @@ export function canViewTicket(user, row) {
     const isAssigned =
       (row.assigned_to != null && (Number(row.assigned_to) === Number(user.id) || String(row.assigned_to) === String(user.id))) ||
       Boolean(row.assigned_to && user.name && String(row.assigned_to).toLowerCase().includes(String(user.name).toLowerCase()));
-    if (isAssigned) return true;
+    const isVerifier =
+      row.verifier_id != null && (Number(row.verifier_id) === Number(user.id) || String(row.verifier_id) === String(user.id));
+    if (isAssigned || isVerifier) return true;
     return ['Approved', 'Ongoing', 'In Progress', 'Completed'].includes(row.status) || isUrgentTicket(row);
   }
   return row.requester_id === user.id;
@@ -188,7 +191,7 @@ export function canSuperviseTicket(user, row) {
  * statement that writes the status, so they must not be blocked by the flag
  * they are about to write — that flag's name is waived for them. Every OTHER
  * prerequisite still applies, which is what stops an approver signing off a
- * request the System Administrator never endorsed, or a privileged account
+ * request the PDAS Director never endorsed, or a privileged account
  * driving a status change straight past a level.
  *
  * The generic PUT /:id/status sets no flags at all, so it passes no actor and
@@ -206,17 +209,17 @@ export function canSuperviseTicket(user, row) {
 export function missingApprovalFor(row, targetStatus, actor = null) {
   if (!row) return null;
   // Emergency incident policy: supervisor endorsement is waived to prevent delays,
-  // but Campus Administrator (Approver) approval is strictly required before PDAS Admin can assign maintenance personnel (Ongoing).
+  // but Campus Administrator approval is strictly required before PDAS Director can assign maintenance personnel (Ongoing).
   if (isUrgentTicket(row)) {
-    if (targetStatus === 'Ongoing' && !Boolean(row.campus_admin_approved)) {
-      return 'the Campus Administrator (Approver)';
+    if (targetStatus === 'Ongoing' && !row.campus_admin_approved) {
+      return 'the Campus Administrator';
     }
     return null;
   }
   const missing = (flag) => {
     if (actor === 'supervisor' && flag === 'supervisor_approved') return false;
     if (actor === 'campus_admin' && flag === 'campus_admin_approved') return false;
-    return !Boolean(row[flag]);
+    return !row[flag];
   };
 
   // Reaching PDAS review at all — whether by the supervisor endorsing it or by
@@ -228,13 +231,13 @@ export function missingApprovalFor(row, targetStatus, actor = null) {
     return 'the Immediate Supervisor';
   }
   if (targetStatus === 'Approved') {
-    if (missing('admin_approved')) return 'the System Administrator';
-    if (missing('campus_admin_approved')) return 'the Campus Administrator (Approver)';
+    if (missing('admin_approved')) return 'the PDAS Director';
+    if (missing('campus_admin_approved')) return 'the Campus Administrator';
   }
-  // Work only starts once the Approver has signed off, and only via
+  // Work only starts once the Campus Administrator has signed off, and only via
   // assign-technician, which mints the official tracking number.
   if (targetStatus === 'Ongoing' && row.status === 'Approved' && missing('campus_admin_approved')) {
-    return 'the Campus Administrator (Approver)';
+    return 'the Campus Administrator';
   }
   return null;
 }
@@ -255,7 +258,7 @@ export function authorizeStatusChange(user, row, targetStatus) {
     const techAllowedStatus = ['Ongoing', 'In Progress', 'Completed', 'On Hold'].includes(targetStatus) && ['Pending', 'Under Review', 'Approved', 'Ongoing', 'In Progress', 'On Hold'].includes(current);
     const techCompletion = isAssignedTech && techAllowedStatus;
     if (!techCompletion) {
-      return { ok: false, status: 403, message: 'Only assigned maintenance personnel or PDAS Admin can update this ticket.' };
+      return { ok: false, status: 403, message: 'Only assigned maintenance personnel or PDAS Director can update this ticket.' };
     }
   }
 
@@ -382,7 +385,7 @@ export function assertAgainstPolicy({ user, row, target, actor }) {
   }
 
   // 5. The earlier levels of the endorsement chain must already have signed off.
-  //    This is what stops an Approver approving a request the System
+  //    This is what stops an Campus Administrator approving a request the System
   //    Administrator never endorsed, or an admin opening an evaluation on a
   //    request no Supervisor has confirmed.
   const missingApproval = missingApprovalFor(row, target, actor);

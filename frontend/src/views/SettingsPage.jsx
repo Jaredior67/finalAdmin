@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   User,
   Lock,
@@ -26,22 +26,59 @@ import {
   Calendar,
   AlertTriangle,
   Layout,
-  RefreshCw
+  RefreshCw,
+  Volume2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData, toLocalISODate } from '../context/DataContext';
 import { apiUpdateUser, apiChangePassword } from '../backend/api';
 import { JobRequestPrintSheet } from '../components/common/JobRequestPrintSheet';
+import { Spinner } from '../components/ui/Spinner';
+import { useOptionalToast } from '../components/ui/Toast';
+import {
+  sanitizePhoneInput,
+  capitalizeWords,
+  capitalizeFirstLetter,
+  validatePhone12,
+  validateEmail,
+} from '../utils/inputValidation';
+import { applyDisplayPreferences, loadDisplayPreferences } from '../utils/displayPreferences';
+import { playSound, setSoundEnabled } from '../utils/soundEffects';
+import { PageHeader } from '../components/common/PageHeader';
+import { PasswordStrengthPanel, PasswordMatchHint } from '../components/common/PasswordStrengthPanel';
+import { getPasswordValidationError } from '../utils/passwordPolicy';
 
-export const SettingsPage = () => {
-  const { currentUser, updateCurrentUser, isMaintenance, isFacultyOrStaff, isAdmin } = useAuth();
+const deriveProfileNameParts = (user) => {
+  const fn = String(user?.firstName ?? user?.first_name ?? '').trim();
+  const mn = String(user?.middleName ?? user?.middle_name ?? '').trim();
+  const ln = String(user?.lastName ?? user?.last_name ?? '').trim();
+  const ext = String(user?.extName ?? user?.ext_name ?? '').trim();
+  if (fn || ln) {
+    return { firstName: fn, middleName: mn, lastName: ln, extName: ext };
+  }
+  const parts = String(user?.name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: '', middleName: '', lastName: '', extName: ext };
+  if (parts.length === 1) return { firstName: parts[0], middleName: '', lastName: '', extName: ext };
+  if (parts.length === 2) return { firstName: parts[0], middleName: '', lastName: parts[1], extName: ext };
+  return {
+    firstName: parts[0],
+    middleName: parts.slice(1, -1).join(' '),
+    lastName: parts[parts.length - 1],
+    extName: ext,
+  };
+};
+
+export const SettingsPage = ({ onBack, backLabel }) => {
+  const { currentUser, updateCurrentUser, logout, isMaintenance, isFacultyOrStaff, isAdmin } = useAuth();
+  const toast = useOptionalToast();
   const {
     trackingConfig,
     updateTrackingConfig,
     peekNextTrackingNumber,
     formTemplateConfig,
     updateFormTemplateConfig,
-    resetFormTemplateConfig
+    resetFormTemplateConfig,
+    refreshUserData
   } = useData();
 
   // Active Tab State
@@ -54,16 +91,21 @@ export const SettingsPage = () => {
   };
 
   // Form State
+  const initialNameParts = deriveProfileNameParts(currentUser);
   const [photo, setPhoto] = useState(currentUser?.avatarUrl || '');
   const [avatarColor, setAvatarColor] = useState(currentUser?.avatarColor || '#071746');
-  const [name, setName] = useState(currentUser?.name || '');
+  const [firstName, setFirstName] = useState(initialNameParts.firstName);
+  const [middleName, setMiddleName] = useState(initialNameParts.middleName);
+  const [lastName, setLastName] = useState(initialNameParts.lastName);
+  const [extName, setExtName] = useState(initialNameParts.extName);
+  const name = [firstName, middleName, lastName, extName].map((s) => String(s || '').trim()).filter(Boolean).join(' ');
   const [title, setTitle] = useState(currentUser?.roleTitle || currentUser?.title || '');
   const [academicRank, setAcademicRank] = useState(currentUser?.academicRank || '');
-  const [phone, setPhone] = useState(currentUser?.phone || '');
+  const [phone, setPhone] = useState(currentUser?.contactNumber || currentUser?.phone || '');
   const [department, setDepartment] = useState(currentUser?.department || '');
-  const [officeRoom, setOfficeRoom] = useState(currentUser?.officeRoom || 'CEA Building Room 204');
+  const [officeRoom, setOfficeRoom] = useState(currentUser?.officeRoom || currentUser?.office || '');
   const [altEmail, setAltEmail] = useState(currentUser?.altEmail || '');
-  const [emergencyContact, setEmergencyContact] = useState(currentUser?.emergencyContact || '+63 917 555 0199');
+  const [emergencyContact, setEmergencyContact] = useState(currentUser?.emergencyContact || '');
   const [bio, setBio] = useState(currentUser?.bio || '');
 
   // Password / Security State
@@ -73,7 +115,6 @@ export const SettingsPage = () => {
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(currentUser?.twoFactorEnabled ?? true);
 
   // Notification Preferences
   const [notifPrefs, setNotifPrefs] = useState({
@@ -87,12 +128,7 @@ export const SettingsPage = () => {
   });
 
   // Display Preferences
-  const [displayPrefs, setDisplayPrefs] = useState({
-    tableDensity: currentUser?.displayPrefs?.tableDensity || 'comfortable',
-    defaultView: currentUser?.displayPrefs?.defaultView || 'default',
-    autoSaveDrafts: currentUser?.displayPrefs?.autoSaveDrafts ?? true,
-    highContrastBadges: currentUser?.displayPrefs?.highContrastBadges ?? false
-  });
+  const [displayPrefs, setDisplayPrefs] = useState(() => loadDisplayPreferences(currentUser?.displayPrefs));
 
   // Tracking Numbers (admin)
   const [trackingDraft, setTrackingDraft] = useState(null);
@@ -118,45 +154,53 @@ export const SettingsPage = () => {
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState('');
 
-  // Active Sessions Mock Data
-  const [sessions, setSessions] = useState([
-    {
-      id: 'sess-1',
-      device: 'Windows 11 PC (Current Device)',
-      browser: 'Chrome 122.0 / Edge',
-      location: 'ISAT U Dumangas Campus Network (192.168.254.121)',
-      lastActive: 'Active now',
-      isCurrent: true
-    },
-    {
-      id: 'sess-2',
-      device: 'Android Smartphone',
-      browser: 'FixIT Mobile Client v1.2',
-      location: 'Dumangas, Iloilo',
-      lastActive: '2 hours ago',
-      isCurrent: false
-    }
-  ]);
+  // Current browser/device summary (derived from real browser userAgent)
+  const currentSessionInfo = useMemo(() => {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isMobile = /Android|iPhone|iPad|Mobile/i.test(ua);
+    const browser = /Edg\//i.test(ua)
+      ? 'Microsoft Edge'
+      : /Chrome\//i.test(ua)
+        ? 'Google Chrome'
+        : /Firefox\//i.test(ua)
+          ? 'Mozilla Firefox'
+          : /Safari\//i.test(ua)
+            ? 'Safari'
+            : 'Web Browser';
+    const platform = /Windows/i.test(ua)
+      ? 'Windows PC'
+      : /Mac OS/i.test(ua)
+        ? 'macOS'
+        : /Android/i.test(ua)
+          ? 'Android Device'
+          : /iPhone|iPad/i.test(ua)
+            ? 'iOS Device'
+            : 'Desktop Browser';
+    return { isMobile, browser, platform };
+  }, []);
 
-  // Sync with current user on load
+  // Sync with current user on load or when fresh MySQL profile data arrives
   useEffect(() => {
     if (currentUser) {
+      const parts = deriveProfileNameParts(currentUser);
       setPhoto(currentUser.avatarUrl || '');
       setAvatarColor(currentUser.avatarColor || '#071746');
-      setName(currentUser.name || '');
+      setFirstName(parts.firstName);
+      setMiddleName(parts.middleName);
+      setLastName(parts.lastName);
+      setExtName(parts.extName);
       setTitle(currentUser.roleTitle || currentUser.title || '');
       setAcademicRank(currentUser.academicRank || '');
-      setPhone(currentUser.phone || '');
+      setPhone(currentUser.contactNumber || currentUser.phone || '');
       setDepartment(currentUser.department || '');
-      setOfficeRoom(currentUser.officeRoom || 'CEA Building Room 204');
+      setOfficeRoom(currentUser.officeRoom || currentUser.office || '');
       setAltEmail(currentUser.altEmail || '');
-      setEmergencyContact(currentUser.emergencyContact || '+63 917 555 0199');
+      setEmergencyContact(currentUser.emergencyContact || '');
       setBio(currentUser.bio || '');
-      setTwoFactorEnabled(currentUser.twoFactorEnabled ?? true);
       if (currentUser.notifPrefs) setNotifPrefs(currentUser.notifPrefs);
-      if (currentUser.displayPrefs) setDisplayPrefs(currentUser.displayPrefs);
+      if (currentUser.displayPrefs) setDisplayPrefs(loadDisplayPreferences(currentUser.displayPrefs));
     }
-  }, [currentUser?.id]);
+  }, [currentUser]);
 
   // Photo Uploader
   const handlePhotoUpload = (event) => {
@@ -165,7 +209,7 @@ export const SettingsPage = () => {
     const reader = new FileReader();
     reader.onload = () => {
       setPhoto(reader.result);
-      showMessage('Profile photo uploaded. Click "Save Profile Changes" to persist.', 'success');
+      showMessage('Profile photo uploaded. Click "Save" to persist.', 'success');
     };
     reader.readAsDataURL(file);
   };
@@ -185,36 +229,49 @@ export const SettingsPage = () => {
   };
 
   // Password Strength Calculator
-  const calculatePasswordStrength = (pass) => {
-    if (!pass) return 0;
-    let score = 0;
-    if (pass.length >= 6) score += 1;
-    if (pass.length >= 10) score += 1;
-    if (/[A-Z]/.test(pass) && /[a-z]/.test(pass)) score += 1;
-    if (/[0-9]/.test(pass)) score += 1;
-    if (/[^A-Za-z0-9]/.test(pass)) score += 1;
-    return Math.min(score, 4);
-  };
-
-  const passwordStrength = calculatePasswordStrength(newPassword);
-  const strengthLabels = ['Too weak', 'Weak', 'Fair', 'Strong', 'Very Strong'];
-  const strengthColors = ['#ef4444', '#f97316', '#f59e0b', '#10b981', '#059669'];
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isSavingSecurity, setIsSavingSecurity] = useState(false);
 
   // Save Profile
   const handleSaveProfile = async (e) => {
     e?.preventDefault();
-    if (!name.trim()) {
-      showMessage('Full Name is required.', 'error');
+    if (isSavingProfile) return;
+    const cleanFirst = firstName.trim();
+    const cleanMiddle = middleName.trim();
+    const cleanLast = lastName.trim();
+    const cleanExt = extName.trim();
+    if (!cleanFirst || !cleanLast) {
+      showMessage('First Name and Last Name are required.', 'error');
+      return;
+    }
+    const phoneErr = validatePhone12(phone, { required: false, label: 'Phone number' });
+    if (phoneErr) {
+      showMessage(phoneErr, 'error');
+      return;
+    }
+    const altEmailErr = validateEmail(altEmail, { required: false, label: 'Alternate email' });
+    if (altEmailErr) {
+      showMessage(altEmailErr, 'error');
       return;
     }
 
+    const composedName = [cleanFirst, cleanMiddle, cleanLast, cleanExt].filter(Boolean).join(' ');
     const profileUpdates = {
-      name: name.trim(),
+      firstName: cleanFirst,
+      first_name: cleanFirst,
+      middleName: cleanMiddle,
+      middle_name: cleanMiddle,
+      lastName: cleanLast,
+      last_name: cleanLast,
+      extName: cleanExt,
+      ext_name: cleanExt,
+      name: composedName,
       roleTitle: title.trim(),
       academicRank: academicRank.trim(),
       phone: phone.trim(),
       contactNumber: phone.trim(),
       department: department.trim(),
+      office: officeRoom.trim(),
       officeRoom: officeRoom.trim(),
       altEmail: altEmail.trim(),
       emergencyContact: emergencyContact.trim(),
@@ -222,35 +279,53 @@ export const SettingsPage = () => {
       avatarUrl: photo,
       idPhotoUrl: photo,
       avatarColor: avatarColor,
-      initial: name.trim().charAt(0).toUpperCase()
+      initial: cleanFirst.charAt(0).toUpperCase()
     };
 
-    updateCurrentUser(profileUpdates);
-
-    // Persist to backend (non-blocking — local state is already updated)
-    if (currentUser?.id) {
-      try {
-        await apiUpdateUser(currentUser.id, {
+    // Persist to backend first so server validation errors surface clearly
+    setIsSavingProfile(true);
+    try {
+      let persistedUser = null;
+      if (currentUser?.id) {
+        const res = await apiUpdateUser(currentUser.id, {
+          firstName: cleanFirst,
+          middleName: cleanMiddle,
+          lastName: cleanLast,
+          extName: cleanExt,
+          roleTitle: title.trim(),
           academicRank: academicRank.trim(),
           contactNumber: phone.trim(),
+          altEmail: altEmail.trim(),
+          bio: bio.trim(),
+          avatarColor: avatarColor,
           idPhotoUrl: photo,
           department: department.trim(),
           office: officeRoom.trim(),
         });
-      } catch (err) {
-        console.warn('Profile backend sync failed (local state saved):', err.message);
+        persistedUser = res?.user || null;
       }
+      const nextUser = persistedUser ? { ...profileUpdates, ...persistedUser } : profileUpdates;
+      updateCurrentUser(nextUser);
+      if (typeof refreshUserData === 'function') {
+        refreshUserData().catch(() => { });
+      }
+      showMessage('Profile information updated and saved!', 'success');
+      toast?.success?.('Profile information updated and saved!');
+    } catch (err) {
+      const errMsg = err?.message || 'Could not save profile changes.';
+      showMessage(errMsg, 'error');
+      toast?.error?.(errMsg);
+    } finally {
+      setIsSavingProfile(false);
     }
-
-    showMessage('Profile information updated successfully!', 'success');
   };
 
   // Save Security
   const handleSaveSecurity = async (e) => {
     e?.preventDefault();
-    if (!newPassword && !currentPassword) {
-      updateCurrentUser({ twoFactorEnabled });
-      showMessage('Security preferences updated.', 'success');
+    if (isSavingSecurity) return;
+    if (!currentPassword && !newPassword) {
+      showMessage('Please enter your current password and a new password to update credentials.', 'error');
       return;
     }
 
@@ -259,13 +334,14 @@ export const SettingsPage = () => {
       return;
     }
 
-    if (newPassword && newPassword.length < 8) {
-      showMessage('New password must contain at least 8 characters.', 'error');
-      return;
-    }
-
-    if (!/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
-      showMessage('New password must include both letters and numbers.', 'error');
+    const pwErr = getPasswordValidationError(newPassword, {
+      firstName,
+      lastName,
+      email: currentUser?.email,
+      idNumber: currentUser?.idNumber,
+    });
+    if (pwErr) {
+      showMessage(pwErr, 'error');
       return;
     }
 
@@ -274,52 +350,58 @@ export const SettingsPage = () => {
       return;
     }
 
+    setIsSavingSecurity(true);
     try {
       await apiChangePassword(currentPassword, newPassword);
-      updateCurrentUser({ twoFactorEnabled });
       setNewPassword('');
       setConfirmPassword('');
       setCurrentPassword('');
       showMessage('Password updated successfully! Please keep your new password safe.', 'success');
     } catch (err) {
       showMessage(err.message || 'Failed to update password. Please check your current password.', 'error');
+    } finally {
+      setIsSavingSecurity(false);
     }
   };
 
   // Save Notifications
   const handleSaveNotifications = () => {
+    setSoundEnabled(notifPrefs.soundEffects);
     updateCurrentUser({ notifPrefs });
     showMessage('Notification preferences saved successfully.', 'success');
   };
 
   // Save Display Preferences
   const handleSaveDisplay = () => {
-    updateCurrentUser({ displayPrefs });
+    const applied = applyDisplayPreferences(displayPrefs);
+    updateCurrentUser({ displayPrefs: applied });
     showMessage('Display & interface settings saved successfully.', 'success');
   };
 
-  // Terminate other sessions
-  const handleTerminateOtherSessions = () => {
-    setSessions(prev => prev.filter(s => s.isCurrent));
-    showMessage('All other active sessions have been terminated.', 'success');
-  };
+  useEffect(() => {
+    applyDisplayPreferences(displayPrefs);
+  }, [displayPrefs]);
 
   // Pre-set avatar colors
   const avatarColors = ['#071746', '#059669', '#d97706', '#7c3aed', '#dc2626', '#0284c7', '#475569'];
 
-  // Unsaved Changes Tracking (for Floating Sticky Bar)
+  // Unsaved Changes Tracking (drives inline Reset button beside Save)
   const isProfileDirty = useMemo(() => {
-    return name !== (currentUser?.name || '') ||
+    const orig = deriveProfileNameParts(currentUser);
+    return firstName !== orig.firstName ||
+      middleName !== orig.middleName ||
+      lastName !== orig.lastName ||
+      extName !== orig.extName ||
+      title !== (currentUser?.roleTitle || currentUser?.title || '') ||
       academicRank !== (currentUser?.academicRank || '') ||
-      phone !== (currentUser?.phone || '') ||
+      phone !== (currentUser?.contactNumber || currentUser?.phone || '') ||
       department !== (currentUser?.department || '') ||
-      officeRoom !== (currentUser?.officeRoom || 'CEA Building Room 204') ||
+      officeRoom !== (currentUser?.officeRoom || currentUser?.office || '') ||
+      altEmail !== (currentUser?.altEmail || '') ||
+      bio !== (currentUser?.bio || '') ||
+      avatarColor !== (currentUser?.avatarColor || '#071746') ||
       photo !== (currentUser?.avatarUrl || '');
-  }, [name, academicRank, phone, department, officeRoom, photo, currentUser]);
-
-  const isSecurityDirty = useMemo(() => {
-    return Boolean(currentPassword || newPassword || confirmPassword || twoFactorEnabled !== (currentUser?.twoFactorEnabled ?? true));
-  }, [currentPassword, newPassword, confirmPassword, twoFactorEnabled, currentUser]);
+  }, [firstName, middleName, lastName, extName, title, academicRank, phone, department, officeRoom, altEmail, bio, avatarColor, photo, currentUser]);
 
   const isNotifDirty = useMemo(() => {
     const orig = currentUser?.notifPrefs || {};
@@ -327,33 +409,35 @@ export const SettingsPage = () => {
   }, [notifPrefs, currentUser]);
 
   const isDisplayDirty = useMemo(() => {
-    const orig = currentUser?.displayPrefs || {};
-    return displayPrefs.tableDensity !== (orig.tableDensity || 'comfortable') ||
-      displayPrefs.defaultView !== (orig.defaultView || 'default') ||
-      displayPrefs.autoSaveDrafts !== (orig.autoSaveDrafts ?? true) ||
-      displayPrefs.highContrastBadges !== (orig.highContrastBadges ?? false);
+    const orig = loadDisplayPreferences(currentUser?.displayPrefs);
+    return displayPrefs.tableDensity !== orig.tableDensity ||
+      displayPrefs.defaultView !== orig.defaultView ||
+      displayPrefs.autoSaveDrafts !== orig.autoSaveDrafts ||
+      displayPrefs.highContrastBadges !== orig.highContrastBadges ||
+      displayPrefs.textScale !== orig.textScale ||
+      displayPrefs.reducedMotion !== orig.reducedMotion;
   }, [displayPrefs, currentUser]);
-
-  const isCurrentTabDirty = (
-    (activeTab === 'profile' && isProfileDirty) ||
-    (activeTab === 'security' && isSecurityDirty) ||
-    (activeTab === 'notifications' && isNotifDirty) ||
-    (activeTab === 'preferences' && isDisplayDirty)
-  );
 
   const handleResetActiveTab = () => {
     if (activeTab === 'profile') {
-      setName(currentUser?.name || '');
+      const orig = deriveProfileNameParts(currentUser);
+      setFirstName(orig.firstName);
+      setMiddleName(orig.middleName);
+      setLastName(orig.lastName);
+      setExtName(orig.extName);
+      setTitle(currentUser?.roleTitle || currentUser?.title || '');
       setAcademicRank(currentUser?.academicRank || '');
-      setPhone(currentUser?.phone || '');
+      setPhone(currentUser?.contactNumber || currentUser?.phone || '');
       setDepartment(currentUser?.department || '');
-      setOfficeRoom(currentUser?.officeRoom || 'CEA Building Room 204');
+      setOfficeRoom(currentUser?.officeRoom || currentUser?.office || '');
+      setAltEmail(currentUser?.altEmail || '');
+      setBio(currentUser?.bio || '');
+      setAvatarColor(currentUser?.avatarColor || '#071746');
       setPhoto(currentUser?.avatarUrl || '');
     } else if (activeTab === 'security') {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setTwoFactorEnabled(currentUser?.twoFactorEnabled ?? true);
     } else if (activeTab === 'notifications') {
       setNotifPrefs({
         statusUpdates: currentUser?.notifPrefs?.statusUpdates ?? true,
@@ -365,617 +449,552 @@ export const SettingsPage = () => {
         soundEffects: currentUser?.notifPrefs?.soundEffects ?? true
       });
     } else if (activeTab === 'preferences') {
-      setDisplayPrefs({
-        tableDensity: currentUser?.displayPrefs?.tableDensity || 'comfortable',
-        defaultView: currentUser?.displayPrefs?.defaultView || 'default',
-        autoSaveDrafts: currentUser?.displayPrefs?.autoSaveDrafts ?? true,
-        highContrastBadges: currentUser?.displayPrefs?.highContrastBadges ?? false
-      });
+      const resetPrefs = loadDisplayPreferences(currentUser?.displayPrefs);
+      setDisplayPrefs(resetPrefs);
+      applyDisplayPreferences(resetPrefs);
     }
     showMessage('Changes reset to last saved state.', 'info');
   };
 
-  const handleSaveActiveTab = () => {
-    if (activeTab === 'profile') handleSaveProfile();
-    else if (activeTab === 'security') handleSaveSecurity();
-    else if (activeTab === 'notifications') handleSaveNotifications();
-    else if (activeTab === 'preferences') handleSaveDisplay();
-  };
+  const displayTitle = title || (isMaintenance ? 'Maintenance Specialist' : isFacultyOrStaff ? 'Faculty' : 'PDAS Administrator');
+  const showRoleSubtitle = displayTitle && displayTitle.trim().toLowerCase() !== String(name || '').trim().toLowerCase();
+  const resolvedEmail = currentUser?.email || currentUser?.gmail || '';
+  const resolvedIdNumber = (currentUser?.idNumber || currentUser?.id_number || '').trim() || 'Not assigned';
+
+  const accountTabs = [
+    { id: 'profile', label: 'Profile', icon: User },
+    { id: 'security', label: 'Security', icon: Lock },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'permissions', label: 'Role & Permissions', icon: Shield },
+    { id: 'preferences', label: 'Display', icon: Sliders },
+  ];
+  const adminTabs = isAdmin
+    ? [
+        { id: 'form-template', label: 'Form Template', icon: Layout },
+        { id: 'tracking', label: 'Tracking Numbers', icon: FileText },
+      ]
+    : [];
 
   return (
-    <div style={{ maxWidth: '1080px', margin: '0 auto' }}>
-      {/* Page Header */}
-      <div className="page-header">
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <h1 className="page-title" style={{ fontSize: '26px', fontWeight: '800', color: '#071746', margin: 0 }}>
-              Account Settings &amp; Profile
-            </h1>
-            <span style={{
-              background: '#eff6ff',
-              color: '#071746',
-              border: '1px solid #bfdbfe',
-              fontSize: '11px',
-              fontWeight: '700',
-              padding: '2px 8px',
-              borderRadius: '6px'
-            }}>
-              ISAT U Identity &amp; Security
-            </span>
-          </div>
-          <p className="page-subtitle">
-            Manage your personal profile, credentials, security, communication preferences, and institutional role
-          </p>
-        </div>
-      </div>
+    <div className="settings-page-root">
+      <PageHeader
+        breadcrumbs={['Account', 'Settings']}
+        title="Settings"
+        description="Manage your profile, password, notifications, and workspace preferences."
+        onBack={onBack}
+        backLabel={backLabel}
+      />
 
-      {/* Hero Profile Banner */}
-      <div className="settings-hero-card">
-        <div className="settings-hero-content">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '22px', flexWrap: 'wrap' }}>
-            <div className="settings-avatar-wrapper" style={{ backgroundColor: avatarColor || '#071746' }}>
+      {/* Feedback Banner */}
+      {message && (
+        <div
+          className={`settings-feedback-banner ${messageType === 'success' ? 'is-success' : messageType === 'info' ? 'is-info' : 'is-error'}`}
+          role={messageType === 'error' ? 'alert' : 'status'}
+        >
+          {messageType === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+          <span>{message}</span>
+        </div>
+      )}
+
+      <div className="settings-shell">
+        {/* Left Navigation Rail (Desktop) / Compact Identity + Scrollable Tab Bar (Mobile) */}
+        <aside className="settings-rail" aria-label="Settings navigation">
+          <div className="settings-hero-identity">
+            <div className="settings-rail-avatar" style={{ backgroundColor: avatarColor || '#071746' }}>
               {photo ? (
                 <img src={photo} alt="Avatar" className="settings-avatar-img" />
               ) : (
                 currentUser?.initial || name?.charAt(0) || 'U'
               )}
-              <label className="settings-avatar-edit-btn" title="Upload new photo">
-                <Camera size={14} />
-                <input type="file" accept="image/*" onChange={handlePhotoUpload} hidden />
-              </label>
             </div>
-
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <h2 style={{ fontSize: '22px', fontWeight: '800', margin: 0, letterSpacing: '-0.01em', color: '#071746' }}>
-                  {name || 'FixIT User'}
-                </h2>
-                <span style={{
-                  background: '#ecfdf5',
-                  color: '#047857',
-                  border: '1px solid #a7f3d0',
-                  fontSize: '11px',
-                  fontWeight: '700',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}>
-                  <CheckCircle2 size={12} /> Verified Personnel
-                </span>
+            <div className="settings-rail-identity-text">
+              <div className="settings-rail-name">{name || 'FixIT User'}</div>
+              <div className="settings-rail-sub">
+                {showRoleSubtitle ? displayTitle : (resolvedEmail || 'Active Account')}
               </div>
-
-              <div style={{ color: '#475569', fontSize: '13.5px', marginTop: '4px', fontWeight: '600' }}>
-                {title || (isMaintenance ? 'Maintenance Specialist' : isFacultyOrStaff ? 'Faculty Requester' : 'Physical Plant Administrator')}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginTop: '10px', fontSize: '12.5px', color: '#64748b', flexWrap: 'wrap' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <Building size={14} color="#071746" /> {department || 'Physical Development & Auxiliary Services'}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <IdCard size={14} color="#071746" /> ID: {currentUser?.idNumber || 'ISATU-EMP-2026'}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <Mail size={14} color="#071746" /> {currentUser?.email || currentUser?.gmail || 'user@gmail.com'}
-                </span>
-              </div>
+              {showRoleSubtitle && resolvedEmail && (
+                <div className="settings-rail-email">{resolvedEmail}</div>
+              )}
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <Camera size={14} /> Upload Photo
-              <input type="file" accept="image/*" onChange={handlePhotoUpload} hidden />
-            </label>
-            {photo && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleRemovePhoto}
-                style={{ color: '#dc2626', borderColor: '#fca5a5', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              >
-                <Trash2 size={14} /> Remove Photo
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Feedback Alert Toast */}
-      {message && (
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          padding: '12px 16px',
-          borderRadius: '10px',
-          marginBottom: '20px',
-          fontSize: '13.5px',
-          fontWeight: '600',
-          background: messageType === 'success' ? '#ecfdf5' : '#fef2f2',
-          border: `1px solid ${messageType === 'success' ? '#a7f3d0' : '#fecaca'}`,
-          color: messageType === 'success' ? '#047857' : '#b91c1c',
-          boxShadow: '0 2px 6px rgba(0, 0, 0, 0.04)'
-        }}>
-          {messageType === 'success' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
-          <span>{message}</span>
-        </div>
-      )}
-
-      {/* Settings Navigation Tabs Bar */}
-      {(() => {
-        const settingsTabs = [
-          { id: 'profile', label: 'Profile & Identity', icon: User },
-          { id: 'security', label: 'Security & Password', icon: Lock },
-          { id: 'notifications', label: 'Notifications & Alerts', icon: Bell },
-          { id: 'permissions', label: 'Role & Permissions', icon: Shield },
-          { id: 'preferences', label: 'System & Display', icon: Sliders },
-          ...(isAdmin ? [
-            { id: 'form-template', label: 'Form Template (QF-PDAS-DC-01)', icon: Layout, badge: 'Admin' },
-            { id: 'tracking', label: 'Tracking Numbers', icon: FileText, badge: 'Admin' },
-          ] : [])
-        ];
-
-        return (
-          <div
-            className="hide-scrollbar"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              overflowX: 'auto',
-              paddingBottom: '8px',
-              marginBottom: '20px',
-              WebkitOverflowScrolling: 'touch'
-            }}
-          >
-            {settingsTabs.map(tab => {
+          <nav className="settings-tabs-bar hide-scrollbar" aria-label="Settings sections">
+            {accountTabs.map(tab => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  className={`settings-tab-pill${isActive ? ' is-active' : ''}`}
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => setActiveTab(tab.id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '8px 16px',
-                    borderRadius: '9999px',
-                    fontSize: '13px',
-                    fontWeight: isActive ? '700' : '600',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: 'all 0.15s ease',
-                    background: isActive ? '#071746' : 'var(--bg-card, #ffffff)',
-                    color: isActive ? '#ffffff' : 'var(--text-primary, #334155)',
-                    border: isActive ? '1.5px solid #071746' : '1.5px solid var(--border-color, #cbd5e1)',
-                    boxShadow: isActive ? '0 2px 6px rgba(7, 23, 70, 0.2)' : 'none'
-                  }}
                 >
-                  <Icon size={15} color={isActive ? '#ffffff' : '#64748b'} />
+                  <Icon size={16} />
                   <span>{tab.label}</span>
-                  {tab.badge && (
-                    <span style={{
-                      fontSize: '10px',
-                      fontWeight: '800',
-                      textTransform: 'uppercase',
-                      padding: '1px 6px',
-                      borderRadius: '10px',
-                      background: isActive ? 'rgba(255, 255, 255, 0.25)' : '#eff6ff',
-                      color: isActive ? '#ffffff' : '#071746',
-                      border: isActive ? 'none' : '1px solid #bfdbfe'
-                    }}>
-                      {tab.badge}
-                    </span>
-                  )}
                 </button>
               );
             })}
-          </div>
-        );
-      })()}
 
-      {/* TAB 1: PROFILE & IDENTITY */}
+            {adminTabs.length > 0 && (
+              <>
+                <div className="settings-rail-divider" aria-hidden="true" />
+                <div className="settings-rail-section-label">Administration</div>
+                {adminTabs.map(tab => {
+                  const Icon = tab.icon;
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className={`settings-tab-pill${isActive ? ' is-active' : ''}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => setActiveTab(tab.id)}
+                    >
+                      <Icon size={16} />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </nav>
+        </aside>
+
+        {/* Main Content Column */}
+        <div className="settings-content">
+      {/* TAB 1: PROFILE */}
       {activeTab === 'profile' && (
-        <div>
-          <div className="settings-card">
-            <div className="settings-card-header">
-              <div>
-                <div className="settings-card-title">
-                  <User size={18} color="#071746" /> Personal & Institutional Profile
+        <div className="settings-card settings-panel">
+          <div className="settings-panel-header">
+            <h2 className="settings-panel-title">Profile</h2>
+            <p className="settings-panel-subtitle">
+              Your name, photo, and office details shown on job requests and campus communications.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveProfile}>
+            {/* Photo & Avatar Subsection */}
+            <div className="settings-section-block">
+              <div className="settings-photo-row">
+                <div className="settings-photo-preview">
+                  <div className="settings-avatar-lg" style={{ backgroundColor: avatarColor || '#071746' }}>
+                    {photo ? (
+                      <img src={photo} alt="Profile" className="settings-avatar-img" />
+                    ) : (
+                      currentUser?.initial || name?.charAt(0) || 'U'
+                    )}
+                  </div>
+                  <div className="settings-photo-meta">
+                    <div className="settings-photo-title">Profile Photo</div>
+                    <div className="settings-photo-hint">JPG or PNG. Shown in navigation, messages, and records.</div>
+                    <div className="settings-avatar-swatches" aria-label="Avatar fallback color">
+                      {avatarColors.map(color => (
+                        <button
+                          key={color}
+                          type="button"
+                          className={`settings-swatch${avatarColor === color ? ' is-selected' : ''}`}
+                          style={{ backgroundColor: color }}
+                          onClick={() => setAvatarColor(color)}
+                          aria-label={`Select avatar color ${color}`}
+                          title={color}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
-                <div className="settings-card-subtitle">
-                  Information used on official QF-PDAS-DC-01 request forms, job orders, and campus communications.
+                <div className="settings-photo-actions">
+                  <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Camera size={14} /> Upload Photo
+                    <input type="file" accept="image/*" onChange={handlePhotoUpload} hidden />
+                  </label>
+                  {photo && (
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline btn-sm"
+                      onClick={handleRemovePhoto}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
 
-            <form onSubmit={handleSaveProfile}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
+            {/* Personal Details Subsection */}
+            <div className="settings-section-block">
+              <div className="settings-subsection-heading">Personal Details</div>
+              <div className="settings-field-grid settings-field-grid--4">
                 <div className="form-group">
-                  <label className="form-label">Full Name *</label>
+                  <label className="form-label">First Name <span className="label-required">*</span></label>
                   <input
                     type="text"
                     className="form-input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    value={firstName}
+                    onChange={(e) => setFirstName(capitalizeWords(e.target.value))}
+                    placeholder="e.g. Juan"
                     required
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Official Designation / Title</label>
+                  <label className="form-label">Middle Name</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={middleName}
+                    onChange={(e) => setMiddleName(capitalizeWords(e.target.value))}
+                    placeholder="Optional"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Last Name <span className="label-required">*</span></label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={lastName}
+                    onChange={(e) => setLastName(capitalizeWords(e.target.value))}
+                    placeholder="e.g. Dela Cruz"
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Extension</label>
+                  <select
+                    className="form-select"
+                    value={
+                      !extName
+                        ? ''
+                        : ['Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].includes(extName)
+                          ? extName
+                          : '__other__'
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setExtName(val === '__other__' ? ' ' : val);
+                    }}
+                  >
+                    <option value="">None</option>
+                    {['Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].map((opt) => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                    <option value="__other__">Other…</option>
+                  </select>
+                  {extName && !['Jr.', 'Sr.', 'II', 'III', 'IV', 'V'].includes(extName) && (
+                    <input
+                      type="text"
+                      className="form-input"
+                      maxLength={20}
+                      value={extName.trimStart()}
+                      onChange={(e) => setExtName(e.target.value || ' ')}
+                      placeholder="e.g. VI, Ph.D."
+                      style={{ marginTop: '6px' }}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Work & Contact Subsection */}
+            <div className="settings-section-block">
+              <div className="settings-subsection-heading">Work &amp; Contact</div>
+              <div className="settings-field-grid settings-field-grid--2">
+                <div className="form-group">
+                  <label className="form-label">Designation / Title</label>
                   <input
                     type="text"
                     className="form-input"
                     value={title}
-                    onChange={(e) => setTitle(e.target.value)}
+                    onChange={(e) => setTitle(capitalizeWords(e.target.value))}
                     placeholder="e.g. Associate Professor / Maintenance Specialist"
                   />
                 </div>
-              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
-                  <label className="form-label">Academic Rank / Plantilla Position</label>
+                  <label className="form-label">Academic Rank / Position</label>
                   <input
                     type="text"
                     className="form-input"
                     value={academicRank}
-                    onChange={(e) => setAcademicRank(e.target.value)}
-                    placeholder="e.g. Instructor I, Administrative Officer II, Administrative Aide III"
+                    onChange={(e) => setAcademicRank(capitalizeWords(e.target.value))}
+                    placeholder="e.g. Instructor I, Administrative Officer II"
                   />
                 </div>
-              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
                   <label className="form-label">Department / Academic Office</label>
                   <input
                     type="text"
                     className="form-input"
                     value={department}
-                    onChange={(e) => setDepartment(e.target.value)}
+                    onChange={(e) => setDepartment(capitalizeWords(e.target.value))}
                     placeholder="e.g. Technology Building"
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Campus Office / Station Room</label>
+                  <label className="form-label">Campus Office / Room</label>
                   <input
                     type="text"
                     className="form-input"
                     value={officeRoom}
-                    onChange={(e) => setOfficeRoom(e.target.value)}
+                    onChange={(e) => setOfficeRoom(capitalizeWords(e.target.value))}
                     placeholder="e.g. CEA Building Room 204"
                   />
                 </div>
-              </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div className="form-group">
-                  <label className="form-label">Primary Mobile / Contact Number</label>
+                  <label className="form-label">Mobile Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={11}
                     className="form-input"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+63 917 123 4567"
+                    onChange={(e) => setPhone(sanitizePhoneInput(e.target.value))}
+                    placeholder="09123456789"
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Alternate Email (Optional)</label>
+                  <label className="form-label">Alternate Email</label>
                   <input
                     type="email"
                     className="form-input"
                     value={altEmail}
                     onChange={(e) => setAltEmail(e.target.value)}
-                    placeholder="alternate.email@gmail.com"
+                    placeholder="Optional backup email"
                   />
                 </div>
               </div>
+            </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
-                <div className="form-group">
-                  <label className="form-label">Institutional Account Email (Read-Only)</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={currentUser?.email || currentUser?.gmail || 'user@gmail.com'}
-                    disabled
-                    style={{ background: 'var(--bg-muted)', color: '#64748b', cursor: 'not-allowed' }}
-                  />
+            {/* Account Identity Metadata Strip */}
+            <div className="settings-section-block">
+              <div className="settings-subsection-heading">Account Identity</div>
+              <div className="settings-readonly-strip">
+                <div className="settings-readonly-item">
+                  <span className="settings-readonly-label"><Mail size={13} /> Account Email</span>
+                  <span className="settings-readonly-value">{resolvedEmail || 'Not set'}</span>
                 </div>
-
-                <div className="form-group">
-                  <label className="form-label">Institutional Employee/Faculty ID (Read-Only)</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={currentUser?.idNumber || 'ISATU-EMP-2026-001'}
-                    disabled
-                    style={{ background: 'var(--bg-muted)', color: '#64748b', cursor: 'not-allowed' }}
-                  />
+                <div className="settings-readonly-item">
+                  <span className="settings-readonly-label"><IdCard size={13} /> Employee / Faculty ID</span>
+                  <span className="settings-readonly-value">{resolvedIdNumber}</span>
+                </div>
+                <div className="settings-readonly-item">
+                  <span className="settings-readonly-label"><Building size={13} /> Primary Assignment</span>
+                  <span className="settings-readonly-value">{department || officeRoom || 'ISAT U Dumangas Campus'}</span>
                 </div>
               </div>
+            </div>
 
-              {/* Avatar Accent Color Picker */}
-              <div className="form-group" style={{ marginBottom: '16px' }}>
-                <label className="form-label">Avatar Badge Accent Color (When no photo is set)</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '6px' }}>
-                  {avatarColors.map(color => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => setAvatarColor(color)}
-                      style={{
-                        width: '28px',
-                        height: '28px',
-                        borderRadius: '50%',
-                        backgroundColor: color,
-                        border: avatarColor === color ? '3px solid #0f172a' : '2px solid #ffffff',
-                        boxShadow: '0 1px 4px rgba(0,0,0,0.2)',
-                        cursor: 'pointer',
-                        transform: avatarColor === color ? 'scale(1.15)' : 'none',
-                        transition: 'transform 0.15s ease'
-                      }}
-                      title={color}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="form-group" style={{ marginBottom: '20px' }}>
-                <label className="form-label">Bio / Facility Request Notes</label>
+            {/* Notes Subsection */}
+            <div className="settings-section-block settings-section-block--last">
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Notes</label>
                 <textarea
                   className="form-textarea"
                   rows="3"
                   value={bio}
-                  onChange={(e) => setBio(e.target.value)}
-                  placeholder="Add any specific notes regarding your department station, maintenance coverage, or request preferences..."
+                  onChange={(e) => setBio(capitalizeFirstLetter(e.target.value))}
+                  placeholder="Optional notes about your office location, shift coverage, or contact preferences…"
                 />
               </div>
+            </div>
 
-              <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button type="submit" className="btn btn-primary">
-                  <Save size={16} /> Save Profile Changes
+            <div className="settings-panel-footer">
+              <div className="settings-actions-group">
+                {isProfileDirty && (
+                  <button type="button" className="btn btn-secondary" onClick={handleResetActiveTab} disabled={isSavingProfile}>
+                    Reset
+                  </button>
+                )}
+                <button type="submit" className="btn btn-primary" disabled={isSavingProfile} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  {isSavingProfile ? <Spinner size={15} /> : <Save size={15} />}
+                  <span>{isSavingProfile ? 'Saving…' : 'Save Changes'}</span>
                 </button>
               </div>
-            </form>
-          </div>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* TAB 2: SECURITY & PASSWORD */}
+      {/* TAB 2: SECURITY */}
       {activeTab === 'security' && (
-        <div>
+        <div className="settings-stack">
           {/* Change Password Card */}
-          <div className="settings-card">
-            <div className="settings-card-header">
-              <div>
-                <div className="settings-card-title">
-                  <Key size={18} color="#071746" /> Password & Credential Management
-                </div>
-                <div className="settings-card-subtitle">
-                  Ensure your account has a strong, unique password to safeguard ISAT U PDAS records.
-                </div>
-              </div>
+          <div className="settings-card settings-panel">
+            <div className="settings-panel-header">
+              <h2 className="settings-panel-title">Change Password</h2>
+              <p className="settings-panel-subtitle">
+                Update your password regularly to keep your account secure.
+              </p>
             </div>
 
             <form onSubmit={handleSaveSecurity}>
-              <div className="form-group" style={{ maxWidth: '480px', marginBottom: '16px' }}>
-                <label className="form-label">Current Password</label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type={showCurrentPassword ? 'text' : 'password'}
-                    className="form-input"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="Enter current password"
-                    style={{ paddingRight: '40px' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                    style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
-                  >
-                    {showCurrentPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              <div className="settings-section-block settings-section-block--last">
+                <div className="form-group" style={{ maxWidth: '440px', marginBottom: '16px' }}>
+                  <label className="form-label">Current Password</label>
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      type={showCurrentPassword ? 'text' : 'password'}
+                      className="form-input"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Enter current password"
+                      style={{ paddingRight: '40px' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                      aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                      aria-pressed={showCurrentPassword}
+                      style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
+                    >
+                      {showCurrentPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-field-grid settings-field-grid--2">
+                  <div className="form-group">
+                    <label className="form-label">New Password</label>
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        className="form-input"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Create a strong new password"
+                        style={{ paddingRight: '40px' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword(!showNewPassword)}
+                        aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                        aria-pressed={showNewPassword}
+                        style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
+                      >
+                        {showNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+
+                    <PasswordStrengthPanel
+                      password={newPassword}
+                      context={{
+                        firstName,
+                        lastName,
+                        email: currentUser?.email,
+                        idNumber: currentUser?.idNumber,
+                      }}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Confirm New Password</label>
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        className="form-input"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-type new password"
+                        style={{ paddingRight: '40px' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        aria-pressed={showConfirmPassword}
+                        style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
+                      >
+                        {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                    <PasswordMatchHint password={newPassword} confirmPassword={confirmPassword} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-panel-footer">
+                <div className="settings-actions-group">
+                  {(currentPassword || newPassword || confirmPassword) && (
+                    <button type="button" className="btn btn-secondary" onClick={handleResetActiveTab} disabled={isSavingSecurity}>
+                      Clear
+                    </button>
+                  )}
+                  <button type="submit" className="btn btn-primary" disabled={isSavingSecurity} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                    {isSavingSecurity ? <Spinner size={15} /> : <Save size={15} />}
+                    <span>{isSavingSecurity ? 'Updating…' : 'Update Password'}</span>
                   </button>
                 </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '16px' }}>
-                <div className="form-group">
-                  <label className="form-label">New Password</label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type={showNewPassword ? 'text' : 'password'}
-                      className="form-input"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      style={{ paddingRight: '40px' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword(!showNewPassword)}
-                      style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
-                    >
-                      {showNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-
-                  {newPassword && (
-                    <div style={{ marginTop: '8px' }}>
-                      <div className="strength-meter-bar">
-                        {[1, 2, 3, 4].map(step => (
-                          <div
-                            key={step}
-                            className="strength-segment"
-                            style={{
-                              backgroundColor: step <= passwordStrength ? strengthColors[passwordStrength] : '#e2e8f0'
-                            }}
-                          />
-                        ))}
-                      </div>
-                      <div style={{ fontSize: '11.5px', marginTop: '4px', fontWeight: '700', color: strengthColors[passwordStrength] }}>
-                        Strength: {strengthLabels[passwordStrength]}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Confirm New Password</label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      className="form-input"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-type new password"
-                      style={{ paddingRight: '40px' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                      style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', color: '#64748b', cursor: 'pointer' }}
-                    >
-                      {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* 2FA Toggle Switch */}
-              <div className="toggle-switch-container">
-                <div>
-                  <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Shield size={16} color="#071746" />
-                    Two-Factor Authentication (2FA) for Critical Actions
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                    Require email one-time passcodes when performing high-risk actions (e.g. signature confirmations or role assignments).
-                  </div>
-                </div>
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={twoFactorEnabled}
-                    onChange={(e) => setTwoFactorEnabled(e.target.checked)}
-                  />
-                  <span className="toggle-slider"></span>
-                </label>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '16px' }}>
-                <button type="submit" className="btn btn-primary">
-                  <Save size={16} /> Update Security Settings
-                </button>
               </div>
             </form>
           </div>
 
-          {/* Active Sessions Card */}
-          <div className="settings-card">
-            <div className="settings-card-header">
+          {/* Active Session Card */}
+          <div className="settings-card settings-panel">
+            <div className="settings-panel-header settings-panel-header--row">
               <div>
-                <div className="settings-card-title">
-                  <Laptop size={18} color="#071746" /> Active Sessions & Device Activity
-                </div>
-                <div className="settings-card-subtitle">
-                  Review devices currently logged into this FixIT account.
-                </div>
+                <h2 className="settings-panel-title">Active Session</h2>
+                <p className="settings-panel-subtitle">
+                  Sessions expire after 30 minutes of inactivity. Signing out revokes this device token immediately.
+                </p>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleTerminateOtherSessions}
-                style={{ color: '#dc2626', borderColor: '#fca5a5' }}
-              >
-                <LogOut size={14} /> Sign Out Other Devices
-              </button>
+              {typeof logout === 'function' && (
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  onClick={() => logout()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+                >
+                  <LogOut size={14} /> Sign Out
+                </button>
+              )}
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {sessions.map(sess => (
-                <div
-                  key={sess.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '14px 16px',
-                    background: sess.isCurrent ? '#eff6ff' : 'var(--bg-sunken)',
-                    border: sess.isCurrent ? '1.5px solid #bfdbfe' : '1px solid #e2e8f0',
-                    borderRadius: '10px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                    <div style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '8px',
-                      background: sess.isCurrent ? '#071746' : '#e2e8f0',
-                      color: sess.isCurrent ? '#ffffff' : '#64748b',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}>
-                      {sess.device.includes('Phone') ? <Smartphone size={20} /> : <Laptop size={20} />}
-                    </div>
-                    <div>
-                      <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        {sess.device}
-                        {sess.isCurrent && (
-                          <span style={{ fontSize: '10.5px', background: '#10b981', color: '#ffffff', padding: '1px 6px', borderRadius: '10px', fontWeight: '700' }}>
-                            Current Session
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                        {sess.browser} • {sess.location}
-                      </div>
-                    </div>
+            <div className="settings-session-row">
+              <div className="settings-session-info">
+                <div className="settings-session-icon">
+                  {currentSessionInfo.isMobile ? <Smartphone size={18} /> : <Laptop size={18} />}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div className="settings-session-title">
+                    {currentSessionInfo.platform}
+                    <span className="settings-status-pill is-active">This device</span>
                   </div>
-
-                  <div style={{ fontSize: '12px', color: sess.isCurrent ? '#047857' : '#64748b', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <Clock size={13} /> {sess.lastActive}
+                  <div className="settings-session-meta">
+                    {currentSessionInfo.browser} · {currentUser?.email || 'Signed-in user'}
                   </div>
                 </div>
-              ))}
+              </div>
+              <div className="settings-session-time">
+                <Clock size={13} /> Active now
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* TAB 3: NOTIFICATIONS & ALERTS */}
+      {/* TAB 3: NOTIFICATIONS */}
       {activeTab === 'notifications' && (
-        <div className="settings-card">
-          <div className="settings-card-header">
-            <div>
-              <div className="settings-card-title">
-                <Bell size={18} color="#071746" /> Communication & Notification Preferences
-              </div>
-              <div className="settings-card-subtitle">
-                Customize how and when you receive automated notifications from the FixIT PDAS tracking engine.
-              </div>
-            </div>
+        <div className="settings-card settings-panel">
+          <div className="settings-panel-header">
+            <h2 className="settings-panel-title">Notifications</h2>
+            <p className="settings-panel-subtitle">
+              Choose which alerts and reminders you want to receive.
+            </p>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  Request Lifecycle Updates
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Receive alerts when ticket status updates (Pending → Under Review → Pending Final Approval → Approved → Ongoing → Completed).
+          <div className="settings-row-list">
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Request Status Updates</div>
+                <div className="settings-row-desc">
+                  Alerts when a job request is reviewed, approved, assigned, or completed.
                 </div>
               </div>
               <label className="toggle-switch">
@@ -988,32 +1007,11 @@ export const SettingsPage = () => {
               </label>
             </div>
 
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ color: '#dc2626' }}>●</span> Urgent Ticket Flash Alerts
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  High-priority immediate audio & visual alert when an urgent hazard or safety ticket is dispatched.
-                </div>
-              </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={notifPrefs.urgentAlerts}
-                  onChange={(e) => setNotifPrefs({ ...notifPrefs, urgentAlerts: e.target.checked })}
-                />
-                <span className="toggle-slider"></span>
-              </label>
-            </div>
-
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  Physical Signature Verification Reminders
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Notify requesters to print and route the official QF-PDAS-DC-01 form for wet-ink signatures.
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Signature &amp; Form Reminders</div>
+                <div className="settings-row-desc">
+                  Reminders when an official QF-PDAS-DC-01 form is ready for signatures or verification.
                 </div>
               </div>
               <label className="toggle-switch">
@@ -1026,32 +1024,11 @@ export const SettingsPage = () => {
               </label>
             </div>
 
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  ISO/IEC 25010 Post-Completion Feedback Reminders
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Prompt requesters to submit service quality ratings once a maintenance requests is marked Completed.
-                </div>
-              </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={notifPrefs.evaluationReminders}
-                  onChange={(e) => setNotifPrefs({ ...notifPrefs, evaluationReminders: e.target.checked })}
-                />
-                <span className="toggle-slider"></span>
-              </label>
-            </div>
-
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  Preventive Maintenance Schedule Alerts
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Receive reminders 48 hours before scheduled facility inspections (HVAC, Electrical, Water Sanitation).
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Preventive Maintenance Reminders</div>
+                <div className="settings-row-desc">
+                  Advance notices before scheduled HVAC, electrical, and facility inspections.
                 </div>
               </div>
               <label className="toggle-switch">
@@ -1064,203 +1041,190 @@ export const SettingsPage = () => {
               </label>
             </div>
 
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  Sound Effects on Incoming Notifications
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Play subtle chimes when new notifications or direct messages arrive in your drawer.
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Notification Sound</div>
+                <div className="settings-row-desc">
+                  Play a subtle chime when new notifications or direct messages arrive.
                 </div>
               </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={notifPrefs.soundEffects}
-                  onChange={(e) => setNotifPrefs({ ...notifPrefs, soundEffects: e.target.checked })}
-                />
-                <span className="toggle-slider"></span>
-              </label>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => playSound('notification', { force: true })}
+                  aria-label="Test notification sound"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '5px 10px', fontSize: '12px' }}
+                >
+                  <Volume2 size={13} />
+                  <span>Test</span>
+                </button>
+                <label className="toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.soundEffects}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setNotifPrefs({ ...notifPrefs, soundEffects: nextVal });
+                      setSoundEnabled(nextVal);
+                    }}
+                  />
+                  <span className="toggle-slider"></span>
+                </label>
+              </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
-            <button type="button" className="btn btn-primary" onClick={handleSaveNotifications}>
-              <Save size={16} /> Save Notification Preferences
-            </button>
+          <div className="settings-panel-footer">
+            <div className="settings-actions-group">
+              {isNotifDirty && (
+                <button type="button" className="btn btn-secondary" onClick={handleResetActiveTab}>
+                  Reset
+                </button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={handleSaveNotifications} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Save size={15} /> Save Preferences
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* TAB 4: ROLE & PERMISSIONS MATRIX */}
+      {/* TAB 4: ROLE & PERMISSIONS */}
       {activeTab === 'permissions' && (
-        <div className="settings-card">
-          <div className="settings-card-header">
-            <div>
-              <div className="settings-card-title">
-                <Shield size={18} color="#071746" /> Role & Institutional Capabilities Matrix
-              </div>
-              <div className="settings-card-subtitle">
-                System permissions associated with your active role tier: <strong>{currentUser?.roleTitle || currentUser?.title || (isMaintenance ? 'Maintenance' : isFacultyOrStaff ? 'Faculty/Staff' : 'Administrator')}</strong>
-              </div>
-            </div>
+        <div className="settings-card settings-panel">
+          <div className="settings-panel-header">
+            <h2 className="settings-panel-title">Role &amp; Permissions</h2>
+            <p className="settings-panel-subtitle">
+              Permissions assigned to your current role: <strong>{currentUser?.roleTitle || currentUser?.title || (isMaintenance ? 'Maintenance Personnel' : isFacultyOrStaff ? 'Faculty / Staff' : 'Administrator')}</strong>.
+            </p>
           </div>
 
-          <div className="permission-matrix-grid">
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: '#ecfdf5', color: '#059669' }}>
-                <FileText size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  Job Request Submission
+          <div className="settings-row-list">
+            {[
+              {
+                icon: FileText,
+                title: 'Job Request Submission',
+                desc: 'Submit maintenance requests across all official PDAS categories with photos and room QR tags.',
+                granted: true,
+                note: 'Allowed',
+              },
+              {
+                icon: Key,
+                title: 'Approvals & Archive Verification',
+                desc: 'Verify endorsements, approve requests, and archive completed records.',
+                granted: !isFacultyOrStaff,
+                note: isFacultyOrStaff ? 'Admin only' : 'Allowed',
+              },
+              {
+                icon: Wrench,
+                title: 'Maintenance Execution & Work Logs',
+                desc: 'Accept assigned work orders, log repair progress, and mark jobs completed.',
+                granted: isMaintenance || !isFacultyOrStaff,
+                note: (!isMaintenance && isFacultyOrStaff) ? 'Maintenance & Admin' : 'Allowed',
+              },
+              {
+                icon: AlertTriangle,
+                title: 'Asset Replacement Flagging',
+                desc: 'Flag irreparable items and route them for replacement review.',
+                granted: isMaintenance || !isFacultyOrStaff,
+                note: (!isMaintenance && isFacultyOrStaff) ? 'Maintenance & Admin' : 'Allowed',
+              },
+              {
+                icon: Calendar,
+                title: 'Preventive Maintenance Schedule',
+                desc: 'View scheduled campus maintenance windows and inspection dates.',
+                granted: true,
+                note: 'Allowed',
+              },
+              {
+                icon: Sliders,
+                title: 'Account & Role Administration',
+                desc: 'Create user accounts, manage offices, and oversee system access.',
+                granted: !isFacultyOrStaff && !isMaintenance,
+                note: (isFacultyOrStaff || isMaintenance) ? 'Admin only' : 'Allowed',
+              },
+            ].map((perm) => {
+              const PermIcon = perm.icon;
+              return (
+                <div key={perm.title} className="settings-row">
+                  <div className="settings-perm-left">
+                    <div className={`settings-perm-icon ${perm.granted ? 'is-granted' : ''}`}>
+                      <PermIcon size={16} />
+                    </div>
+                    <div className="settings-row-text">
+                      <div className="settings-row-title">{perm.title}</div>
+                      <div className="settings-row-desc">{perm.desc}</div>
+                    </div>
+                  </div>
+                  <span className={`settings-status-pill ${perm.granted ? 'is-active' : 'is-muted'}`}>
+                    {perm.granted && <Check size={12} />}
+                    <span>{perm.note}</span>
+                  </span>
                 </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Submit work orders across all 6 official PDAS categories with photo and QR location tags.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: '#059669', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  <Check size={13} /> Granted
-                </span>
-              </div>
-            </div>
-
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: isFacultyOrStaff ? 'var(--bg-sunken)' : '#eff6ff', color: isFacultyOrStaff ? 'var(--text-light)' : '#001f9c' }}>
-                <Key size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  Electronic Signature & Archive Verification Gate
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Verify electronic endorsements and optional archive attachments for completed records.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: isFacultyOrStaff ? '#64748b' : '#001f9c', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  {isFacultyOrStaff ? 'Restricted to PDAS Admin' : <><Check size={13} /> Granted</>}
-                </span>
-              </div>
-            </div>
-
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: !isMaintenance && isFacultyOrStaff ? 'var(--bg-sunken)' : '#fffbeb', color: !isMaintenance && isFacultyOrStaff ? 'var(--text-light)' : '#d97706' }}>
-                <Wrench size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  Maintenance Execution & Status Updates
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Accept assigned work orders, post work logs, and advance jobs to In Progress and Completed.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: !isMaintenance && isFacultyOrStaff ? '#64748b' : '#059669', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  {!isMaintenance && isFacultyOrStaff ? 'Technicians & Admin only' : <><Check size={13} /> Granted</>}
-                </span>
-              </div>
-            </div>
-
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: !isMaintenance && isFacultyOrStaff ? 'var(--bg-sunken)' : '#fef2f2', color: !isMaintenance && isFacultyOrStaff ? 'var(--text-light)' : '#dc2626' }}>
-                <AlertTriangle size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  Irreparable Item Flagging
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Flag defective assets as irreparable and initiate the university procurement workflow.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: !isMaintenance && isFacultyOrStaff ? '#64748b' : '#059669', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  {!isMaintenance && isFacultyOrStaff ? 'Technicians & Admin only' : <><Check size={13} /> Granted</>}
-                </span>
-              </div>
-            </div>
-
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: '#eff6ff', color: '#001f9c' }}>
-                <Calendar size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  Preventive Maintenance Calendar
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  View scheduled campus maintenance windows and equipment inspection dates.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: '#059669', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  <Check size={13} /> Granted (All Personnel)
-                </span>
-              </div>
-            </div>
-
-            <div className="permission-matrix-item">
-              <div className="permission-icon-box" style={{ background: isFacultyOrStaff ? 'var(--bg-sunken)' : '#eff6ff', color: isFacultyOrStaff ? 'var(--text-light)' : '#001f9c' }}>
-                <Sliders size={18} />
-              </div>
-              <div>
-                <div style={{ fontWeight: '700', fontSize: '13.5px', color: '#0f172a' }}>
-                  User Management & Registration Approval
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Authorize pending faculty accounts and create maintenance staff credentials.
-                </div>
-                <span style={{ fontSize: '11px', fontWeight: '700', color: isFacultyOrStaff ? '#64748b' : '#001f9c', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '6px' }}>
-                  {isFacultyOrStaff ? 'Restricted to PDAS Admin' : <><Check size={13} /> Granted</>}
-                </span>
-              </div>
-            </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* TAB 5: SYSTEM & DISPLAY PREFERENCES */}
+      {/* TAB 5: DISPLAY & PREFERENCES */}
       {activeTab === 'preferences' && (
-        <div className="settings-card">
-          <div className="settings-card-header">
-            <div>
-              <div className="settings-card-title">
-                <Sliders size={18} color="#001f9c" /> Interface & System Preferences
+        <div className="settings-card settings-panel">
+          <div className="settings-panel-header">
+            <h2 className="settings-panel-title">Display &amp; Preferences</h2>
+            <p className="settings-panel-subtitle">
+              Adjust how tables, text, and local drafts behave on this device.
+            </p>
+          </div>
+
+          <div className="settings-section-block">
+            <div className="settings-field-grid settings-field-grid--3">
+              <div className="form-group">
+                <label className="form-label">Table Density</label>
+                <select
+                  className="form-select"
+                  value={displayPrefs.tableDensity}
+                  onChange={(e) => setDisplayPrefs({ ...displayPrefs, tableDensity: e.target.value })}
+                >
+                  <option value="comfortable">Comfortable (Standard)</option>
+                  <option value="compact">Compact (More rows)</option>
+                </select>
               </div>
-              <div className="settings-card-subtitle">
-                Customize your viewing density, default landing modules, and local drafting settings.
+
+              <div className="form-group">
+                <label className="form-label">Default Landing Page</label>
+                <select
+                  className="form-select"
+                  value={displayPrefs.defaultView}
+                  onChange={(e) => setDisplayPrefs({ ...displayPrefs, defaultView: e.target.value })}
+                >
+                  <option value="default">Role Dashboard</option>
+                  <option value="job-requests">Job Requests</option>
+                  <option value="calendar">Maintenance Schedule</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Text Size</label>
+                <select
+                  className="form-select"
+                  value={displayPrefs.textScale || 'normal'}
+                  onChange={(e) => setDisplayPrefs({ ...displayPrefs, textScale: e.target.value })}
+                >
+                  <option value="normal">Standard (100%)</option>
+                  <option value="large">Large (112%)</option>
+                </select>
               </div>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px', marginBottom: '20px' }}>
-            <div className="form-group">
-              <label className="form-label">Table &amp; List Display Density</label>
-              <select
-                className="form-select"
-                value={displayPrefs.tableDensity}
-                onChange={(e) => setDisplayPrefs({ ...displayPrefs, tableDensity: e.target.value })}
-              >
-                <option value="comfortable">Comfortable (Standard Row Height with Badges)</option>
-                <option value="compact">Compact (Higher Row Density for Faster Scanning)</option>
-              </select>
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Default Navigation View on Sign-In</label>
-              <select
-                className="form-select"
-                value={displayPrefs.defaultView}
-                onChange={(e) => setDisplayPrefs({ ...displayPrefs, defaultView: e.target.value })}
-              >
-                <option value="default">Default Role Home (Dashboard / Active Tickets)</option>
-                <option value="job-requests">Job Requests Queue</option>
-                <option value="calendar">Preventive Maintenance Calendar</option>
-              </select>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  Auto-Save Request Drafts Locally
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Automatically preserve unsubmitted job request form entries so you never lose progress if interrupted.
+          <div className="settings-row-list">
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Auto-Save Request Drafts</div>
+                <div className="settings-row-desc">
+                  Save unsubmitted job request entries locally so you don't lose progress.
                 </div>
               </div>
               <label className="toggle-switch">
@@ -1273,13 +1237,11 @@ export const SettingsPage = () => {
               </label>
             </div>
 
-            <div className="toggle-switch-container">
-              <div>
-                <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '13.5px' }}>
-                  High-Contrast Status Indicators
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  Render status tags with high-contrast border outlines for increased outdoor and mobile legibility.
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">High-Contrast Status Badges</div>
+                <div className="settings-row-desc">
+                  Add stronger outlines on status badges for easier reading outdoors or on mobile.
                 </div>
               </div>
               <label className="toggle-switch">
@@ -1291,12 +1253,36 @@ export const SettingsPage = () => {
                 <span className="toggle-slider"></span>
               </label>
             </div>
+
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <div className="settings-row-title">Reduce Motion</div>
+                <div className="settings-row-desc">
+                  Minimize interface transitions and animations.
+                </div>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(displayPrefs.reducedMotion)}
+                  onChange={(e) => setDisplayPrefs({ ...displayPrefs, reducedMotion: e.target.checked })}
+                />
+                <span className="toggle-slider"></span>
+              </label>
+            </div>
           </div>
 
-          <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
-            <button type="button" className="btn btn-primary" onClick={handleSaveDisplay}>
-              <Save size={16} /> Save Display Settings
-            </button>
+          <div className="settings-panel-footer">
+            <div className="settings-actions-group">
+              {isDisplayDirty && (
+                <button type="button" className="btn btn-secondary" onClick={handleResetActiveTab}>
+                  Reset
+                </button>
+              )}
+              <button type="button" className="btn btn-primary" onClick={handleSaveDisplay} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                <Save size={15} /> Save Preferences
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1340,7 +1326,7 @@ export const SettingsPage = () => {
                 department: currentUser?.department || 'College of Engineering & Architecture',
                 location: 'CEA Building - Room 204',
                 immediateSupervisor: 'Dr. Carmelo V. Ramos',
-                contactNumber: '0912-345-6789',
+                contactNumber: '09123456789',
                 requesterApproved: true,
                 requesterApprovedAt: new Date().toISOString(),
                 supervisorApproved: true,
@@ -1363,7 +1349,7 @@ export const SettingsPage = () => {
                 },
                 finalAction: {
                   status: 'Approved',
-                  remarks: 'Approved for urgent repair and inspection.',
+                  remarks: 'Approved for repair and inspection.',
                   approverName: 'Dr. Carmelo V. Ramos'
                 }
               };
@@ -1495,15 +1481,6 @@ export const SettingsPage = () => {
                         />
                         Include attached photo on printed slip
                       </label>
-
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '600', color: '#1e293b' }}>
-                        <input
-                          type="checkbox"
-                          checked={d.showVerificationQr !== false}
-                          onChange={e => setD({ showVerificationQr: e.target.checked })}
-                        />
-                        Include hardcopy QR verification strip
-                      </label>
                     </div>
                   </div>
 
@@ -1518,16 +1495,12 @@ export const SettingsPage = () => {
                         <input className="form-input" value={d.pdasHeadTitle || ''} onChange={e => setD({ pdasHeadTitle: e.target.value })} placeholder="Head, PDAS / Director, Planning Development..." />
                       </div>
                       <div className="form-group">
-                        <label className="form-label">Approver Designation Title</label>
+                        <label className="form-label">Campus Administrator Designation Title</label>
                         <input className="form-input" value={d.approverTitle || ''} onChange={e => setD({ approverTitle: e.target.value })} placeholder="Campus Administrator" />
                       </div>
                       <div className="form-group">
                         <label className="form-label">Copy Distribution Notice</label>
                         <input className="form-input" value={d.copyDistribution || ''} onChange={e => setD({ copyDistribution: e.target.value })} placeholder="Copy distribution: 1 – PDAS, 1 – GSM, 1 – Client" />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Hardcopy Verification Strip Notice</label>
-                        <input className="form-input" value={d.verificationText || ''} onChange={e => setD({ verificationText: e.target.value })} placeholder="Verify this form: scan to check tracking against..." />
                       </div>
                     </div>
                     <div className="form-group">
@@ -1581,7 +1554,7 @@ export const SettingsPage = () => {
                       }}
                       style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
-                      <Save size={15} /> Save Form Template
+                      <Save size={15} /> Save
                     </button>
                   </div>
 
@@ -1641,85 +1614,15 @@ export const SettingsPage = () => {
                 {trackingMsg && <div style={{ fontSize: '12.5px', marginBottom: '10px', color: '#047857' }}>{trackingMsg}</div>}
                 <div className="form-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                   <button type="button" className="btn btn-secondary" onClick={() => { setTrackingDraft({ ...trackingConfig }); setTrackingMsg(''); }}>Reset</button>
-                  <button type="button" className="btn btn-primary" onClick={() => { updateTrackingConfig(trackingDraft || {}); setTrackingMsg(`Saved. Next tracking: ${peekNextTrackingNumber?.() || '—'}`); }}><Save size={16} /> Save Sequence</button>
+                  <button type="button" className="btn btn-primary" onClick={() => { updateTrackingConfig(trackingDraft || {}); setTrackingMsg(`Saved. Next tracking: ${peekNextTrackingNumber?.() || '—'}`); }}><Save size={16} /> Save</button>
                 </div>
               </div>
             );
           })()}
         </div>
       )}
-
-      {/* Floating Sticky Save Bar on Unsaved Changes */}
-      {isCurrentTabDirty && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="settings-sticky-save-bar"
-          style={{
-            position: 'fixed',
-            bottom: '24px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 1000,
-            background: '#071746',
-            color: '#ffffff',
-            borderRadius: '12px',
-            padding: '12px 20px',
-            boxShadow: '0 8px 30px rgba(7, 23, 70, 0.35)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '18px',
-            border: '1px solid rgba(255, 255, 255, 0.15)',
-            maxWidth: '90vw'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px', fontWeight: '600' }}>
-            <AlertCircle size={17} color="#f59e0b" />
-            <span>Careful — you have unsaved changes!</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              type="button"
-              onClick={handleResetActiveTab}
-              style={{
-                background: 'transparent',
-                color: '#cbd5e1',
-                border: '1px solid rgba(255, 255, 255, 0.3)',
-                borderRadius: '8px',
-                padding: '6px 14px',
-                fontSize: '12.5px',
-                fontWeight: '600',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = '#ffffff'; e.currentTarget.style.borderColor = '#ffffff'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = '#cbd5e1'; e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.3)'; }}
-            >
-              Reset
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveActiveTab}
-              style={{
-                background: '#f59e0b',
-                color: '#071746',
-                border: 'none',
-                borderRadius: '8px',
-                padding: '6px 16px',
-                fontSize: '12.5px',
-                fontWeight: '800',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: '0 2px 6px rgba(245, 158, 11, 0.3)'
-              }}
-            >
-              <Save size={14} /> Save Changes
-            </button>
-          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 };
